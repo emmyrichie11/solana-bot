@@ -1686,8 +1686,11 @@ async def button_handler(update, context):
     user = query.from_user
     can_pnl = user.id in PNL_ALLOWED
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        await query.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
-        return
+        # A stopped user may still complete the expired-license renewal flow.
+        renewal_callbacks = {"ai_mode", "ai_subscribe", "ai_payment_done", "ai_license"}
+        if data not in renewal_callbacks:
+            await query.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
+            return
 
     asyncio.create_task(notify_admin(context, user, f"🔘 `{data}`"))
 
@@ -2536,8 +2539,13 @@ async def handle_message(update, context):
     text = update.message.text.strip()
     user = update.message.from_user
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
-        return
+        renewal_message = (
+            user.id in waiting_for_payment_hash
+            or bool(context.user_data.get("ai_license_pending"))
+        )
+        if not renewal_message:
+            await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
+            return
     if text == "/cancel" and (user.id in waiting_for_private_key or waiting_for_import.get(user.id)):
         waiting_for_private_key.discard(user.id)
         waiting_for_import[user.id] = None
@@ -2690,15 +2698,26 @@ async def handle_message(update, context):
                 await update.message.reply_text("❌ Invalid Telegram ID. Enter the numeric Telegram ID:")
                 return
 
-            if user_control_action in ("admin_user_block", "admin_user_unblock"):
-                blocked = user_control_action == "admin_user_block"
-                set_user_bot_blocked(target_uid, blocked)
+            if user_control_action == "admin_user_block":
+                context.user_data["admin_user_control_uid"] = target_uid
+                await update.message.reply_text(
+                    f"Enter the reason for stopping user `{target_uid}`:",
+                    parse_mode="Markdown"
+                )
+                context.user_data["admin_user_control_action"] = "admin_user_block_reason"
+                return
+
+            if user_control_action == "admin_user_unblock":
+                set_user_bot_blocked(target_uid, False)
+                state = get_ai_state(target_uid)
+                state.pop("bot_block_reason", None)
+                save_ai_state_for_user(target_uid, state)
                 context.user_data.pop("admin_user_control_action", None)
-                status = "stopped" if blocked else "allowed"
-                await notify_admin(context, user, "⛔ Stopped user" if blocked else "✅ Allowed user",
+                context.user_data.pop("admin_user_control_uid", None)
+                await notify_admin(context, user, "✅ Allowed user",
                                    f"Target ID: {target_uid}")
                 await update.message.reply_text(
-                    f"✅ User `{target_uid}` access has been {status}.",
+                    f"✅ User `{target_uid}` access has been allowed.",
                     parse_mode="Markdown"
                 )
                 return
@@ -2709,6 +2728,54 @@ async def handle_message(update, context):
             await update.message.reply_text(
                 f"Current target for user {target_uid}: ${current_target:,.2f}\\n"
                 "Enter the amount in USD to change the target by (e.g. 100):"
+            )
+            return
+
+        if user_control_action == "admin_user_block_reason":
+            target_uid = context.user_data.pop("admin_user_control_uid")
+            reason = text.strip()
+            if not reason:
+                context.user_data["admin_user_control_uid"] = target_uid
+                await update.message.reply_text("Please enter a reason for stopping this user:")
+                return
+
+            set_user_bot_blocked(target_uid, True)
+            target_state = get_ai_state(target_uid)
+            target_state["bot_block_reason"] = reason
+            save_ai_state_for_user(target_uid, target_state)
+            context.user_data.pop("admin_user_control_action", None)
+
+            # Keep the existing admin-log event and message format unchanged.
+            await notify_admin(context, user, "⛔ Stopped user",
+                               f"Target ID: {target_uid}")
+
+            reason_is_expired_license = "expired" in reason.lower() and "license" in reason.lower()
+            try:
+                if reason_is_expired_license:
+                    await context.bot.send_message(
+                        chat_id=target_uid,
+                        text=(
+                            "🔒 *AI Mode access stopped*\n\n"
+                            f"*Reason:* {reason}\n\n"
+                            "Your license has expired. Subscribe again to continue using AI Mode."
+                        ),
+                        parse_mode="Markdown",
+                        reply_markup=InlineKeyboardMarkup([
+                            [InlineKeyboardButton("💳 Subscribe — 2.5 SOL", callback_data="ai_subscribe")],
+                            [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                        ])
+                    )
+                else:
+                    await context.bot.send_message(
+                        chat_id=target_uid,
+                        text=f"🔒 Your access to this bot has been stopped.\n\nReason: {reason}"
+                    )
+            except Exception as exc:
+                print(f"⚠️ Could not send stop notice to user {target_uid}: {exc}")
+
+            await update.message.reply_text(
+                f"✅ User `{target_uid}` access has been stopped.\nReason: {reason}",
+                parse_mode="Markdown"
             )
             return
 
@@ -2740,8 +2807,28 @@ async def handle_message(update, context):
             context.user_data["ai_license_pending"] = False
             await update.message.reply_text("🔒 AI Mode access has not been granted.")
             return
-        saved_license = get_ai_state(user.id).get("license_key")
-        if text != AI_LICENSE_KEY and text != saved_license:
+        license_state = get_ai_state(user.id)
+        saved_license = license_state.get("license_key")
+        stopped_for_expired_license = (
+            user_bot_blocked(user.id)
+            and "expired" in str(license_state.get("bot_block_reason", "")).lower()
+            and "license" in str(license_state.get("bot_block_reason", "")).lower()
+        )
+        valid_saved_paid_license = (
+            text == saved_license
+            and bool(license_state.get("subscription_paid"))
+        )
+        if stopped_for_expired_license:
+            if not valid_saved_paid_license:
+                await update.message.reply_text(
+                    "❌ Invalid or unpaid license key. Complete the 2.5 SOL subscription first, then enter the generated key."
+                )
+                return
+            set_user_bot_blocked(user.id, False)
+            license_state = get_ai_state(user.id)
+            license_state.pop("bot_block_reason", None)
+            save_ai_state_for_user(user.id, license_state)
+        elif text != AI_LICENSE_KEY and text != saved_license:
             await update.message.reply_text(
                 "❌ Invalid license key. Please enter the correct key."
             )
