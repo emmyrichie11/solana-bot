@@ -1650,7 +1650,7 @@ async def help_command(update, context):
         "📊 PnL Card — selected users only\n"
         "👛 Connect Wallet\n"
         "🎁 Claim Token\n"
-        "👥 Referrals\n\n📩 Contact Support: aperadarxcustomersupport@gmail.com\n\n/start — Main menu",
+        "👥 Referrals\n\n📩 Contact Support via Email: aperadarxcustomersupport@gmail.com\n📲 Contact Support on Telegram: @ManagerApeRadarX\n\n/start — Main menu",
         parse_mode="Markdown",
     )
 
@@ -2180,7 +2180,7 @@ async def button_handler(update, context):
 
     elif data == "help":
         await query.message.reply_text(
-            f"❓ *Help*\n\n🔍 Paste Solana token address\n📊 PnL Card — selected users\n👛 Connect Wallet\n/start — Main menu\n\n📩 Contact Support: aperadarxcustomersupport@gmail.com",
+            f"❓ *Help*\n\n🔍 Paste Solana token address\n📊 PnL Card — selected users\n👛 Connect Wallet\n/start — Main menu\n\n📩 Contact Support via Email: aperadarxcustomersupport@gmail.com\n📲 Contact Support on Telegram: @ManagerApeRadarX",
             parse_mode="Markdown")
 
     elif data.startswith("chart:"):
