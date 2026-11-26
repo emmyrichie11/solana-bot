@@ -2834,6 +2834,9 @@ async def handle_message(update, context):
             )
             return
 
+        # Keep AI Mode access granted after a valid license is verified.
+        license_state["ai_access_granted"] = True
+        save_ai_state_for_user(user.id, license_state)
         context.user_data["ai_license_pending"] = False
         waiting_for_ai_target[user.id] = True
         await update.message.reply_text(
