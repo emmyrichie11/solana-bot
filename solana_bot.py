@@ -150,43 +150,6 @@ def verify_ai_subscription_transaction(signature):
         return False, "Could not verify the transaction right now. Please try again shortly."
 
 
-AI_WITHDRAW_FEE_USD = 100.0
-AI_WITHDRAW_PAYMENT_ADDRESS = "A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7"
-
-def verify_ai_service_fee_transaction(signature, required_lamports):
-    """Verify a finalized Solana mainnet transfer for the displayed service fee."""
-    if not signature or len(signature) < 80 or len(signature) > 100:
-        return False, "That doesn't look like a valid Solana transaction signature."
-    try:
-        response = requests.post(
-            "https://api.mainnet-beta.solana.com",
-            json={
-                "jsonrpc": "2.0", "id": 1, "method": "getTransaction",
-                "params": [signature, {"encoding": "jsonParsed", "commitment": "finalized", "maxSupportedTransactionVersion": 0}],
-            },
-            timeout=12,
-        )
-        response.raise_for_status()
-        result = response.json().get("result")
-        if not result:
-            return False, "Transaction not found or not finalized yet. Check the hash and try again."
-        meta = result.get("meta") or {}
-        if meta.get("err") is not None:
-            return False, "That transaction failed on-chain."
-        instructions = list((result.get("transaction") or {}).get("message", {}).get("instructions", []))
-        for group in meta.get("innerInstructions") or []:
-            instructions.extend(group.get("instructions") or [])
-        for instruction in instructions:
-            parsed = instruction.get("parsed")
-            if instruction.get("program") == "system" and isinstance(parsed, dict) and parsed.get("type") == "transfer":
-                info = parsed.get("info") or {}
-                if info.get("destination") == AI_WITHDRAW_PAYMENT_ADDRESS and int(info.get("lamports", 0) or 0) >= int(required_lamports):
-                    return True, ""
-        return False, "No transfer of the required amount to the displayed Solana address was found."
-    except Exception:
-        return False, "Could not verify the transaction right now. Please try again shortly."
-
-
 # ── Persistent storage ──
 # Render Free has an ephemeral filesystem.  When Supabase credentials are
 # configured, the bot mirrors wallet + AI state to the Supabase bot_users table.
@@ -1724,9 +1687,10 @@ async def help_command(update, context):
 def ai_target_completion_notice():
     """Return the target-completion notice."""
     return (
-        "🎯 *Target Reached!*\n\n"
-        "Congratulations! You’ve reached your AI Mode target.\n\n"
-        "You can review the optional account service below."
+        "🎓 *Training Program Complete!*\n\n"
+        "Congratulations on completing the AI Target Trading program.\n\n"
+        "A one-time $100 training completion fee is required (paid in SOL).\n\n"
+        "This confirms your account for continued access to the training program."
     )
 
 async def _safe_query_answer(query, text=None, show_alert=False):
@@ -1771,7 +1735,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 View Optional Service Fee", callback_data="ai_withdraw_payment_info")],
+                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
                     [InlineKeyboardButton("🔙 Back", callback_data="home")]
                 ])
             )
@@ -1785,62 +1749,22 @@ async def button_handler(update, context):
             ai_target_completion_notice(),
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 View Optional Service Fee", callback_data="ai_withdraw_payment_info")],
+                [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
                 [InlineKeyboardButton("🔙 Back", callback_data="home")]
             ])
         )
 
     elif data == "ai_withdraw_payment_info":
-        ai_state = get_ai_state(user.id)
-        if not ai_state.get("target_reached"):
-            await _safe_query_answer(query, "This option is available after your AI Mode target is reached.", show_alert=True)
-            return
-        sol_price = await asyncio.to_thread(get_sol_price_usd)
-        if sol_price <= 0:
-            await query.message.reply_text("⚠️ Live SOL pricing is unavailable right now. Please try again shortly.")
-            return
-        required_sol = AI_WITHDRAW_FEE_USD / sol_price
-        required_lamports = int(required_sol * 1_000_000_000)
-        ai_state["service_fee_required_lamports"] = required_lamports
-        ai_state["service_fee_required_sol"] = required_lamports / 1_000_000_000
-        ai_state["service_fee_payment_status"] = "awaiting_payment"
-        save_ai_state_for_user(user.id, ai_state)
         await query.message.reply_text(
-            "💳 *Optional Account Service Fee*\n\n"
-            "Amount: *$100 USD equivalent*\n"
-            f"Solana amount: *{required_lamports / 1_000_000_000:.6f} SOL*\n"
-            "Network: *Solana Mainnet*\n\n"
-            f"Payment address:\n`{AI_WITHDRAW_PAYMENT_ADDRESS}`\n\n"
-            "📋 Tap *Show Copyable Address* to receive the address in a separate message.\n\n"
-            "Important: AI Mode balances are simulated. This optional service fee does not convert simulated balances into cash, unlock a cash withdrawal, or guarantee a payout. Confirm the exact service and its terms with support before sending payment.",
+            "💳 *AI Mode Withdrawal Feature Activation*\n\n"
+            "Requested fee: $100, paid in SOL. Confirm the current SOL equivalent and payment terms with support before sending funds.\n\n"
+            "Address:\n`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\n\n",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📋 Show Copyable Address", callback_data="ai_withdraw_copy_address")],
-                [InlineKeyboardButton("📤 Submit Payment Proof", callback_data="ai_withdraw_submit_proof")],
                 [InlineKeyboardButton("🔙 Back", callback_data="ai_withdraw_activate")],
                 [InlineKeyboardButton("🏠 Home", callback_data="home")]
             ])
         )
-
-    elif data == "ai_withdraw_copy_address":
-        await query.message.reply_text(
-            f"`{AI_WITHDRAW_PAYMENT_ADDRESS}`\n\nPress and hold the address to copy it.",
-            parse_mode="Markdown"
-        )
-
-    elif data == "ai_withdraw_submit_proof":
-        ai_state = get_ai_state(user.id)
-        if not ai_state.get("target_reached") or not ai_state.get("service_fee_required_lamports"):
-            await query.message.reply_text("⚠️ Open the optional service-fee screen first so the exact SOL amount can be displayed.")
-            return
-        context.user_data["ai_service_fee_proof_pending"] = True
-        await query.message.reply_text(
-            "📤 *Submit Payment Proof*\n\n"
-            "Send either:\n"
-            "• A screenshot of the payment, or\n"
-            "• The Solana transaction signature (recommended for automatic on-chain verification).\n\n"
-            "A screenshot alone is not confirmation of payment. No payment will be marked approved until it is verified."
-        , parse_mode="Markdown")
 
     elif data == "pnl_menu":
         if user.id not in PNL_ALLOWED:
@@ -2622,7 +2546,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 View Optional Service Fee", callback_data="ai_withdraw_payment_info")],
+                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
                     [InlineKeyboardButton("🔙 Back", callback_data="home")]
                 ])
             )
@@ -2668,38 +2592,6 @@ async def handle_message(update, context):
         waiting_for_import[user.id] = None
         await update.message.reply_text("❎ Wallet import cancelled.")
         return
-    if context.user_data.get("ai_service_fee_proof_pending"):
-        signature = text.strip()
-        state = get_ai_state(user.id)
-        required_lamports = int(state.get("service_fee_required_lamports") or 0)
-        if required_lamports <= 0:
-            context.user_data.pop("ai_service_fee_proof_pending", None)
-            await update.message.reply_text("⚠️ Please reopen the optional service-fee screen to refresh the exact SOL amount.")
-            return
-        valid, error_message = await asyncio.to_thread(verify_ai_service_fee_transaction, signature, required_lamports)
-        if not valid:
-            await update.message.reply_text(
-                f"❌ {error_message}\n\nIf the transaction is still confirming, wait for Solana finality and submit the signature again."
-            )
-            return
-        all_states = load_ai_state()
-        if any(str(item.get("service_fee_tx_hash", "")) == signature for item in all_states.values() if isinstance(item, dict)):
-            await update.message.reply_text("❌ This transaction has already been used.")
-            return
-        state["service_fee_tx_hash"] = signature
-        state["service_fee_payment_status"] = "verified"
-        state["service_fee_verified_at"] = int(time.time())
-        save_ai_state_for_user(user.id, state)
-        context.user_data.pop("ai_service_fee_proof_pending", None)
-        await update.message.reply_text(
-            "✅ *Payment Verified*\n\n"
-            "Your Solana transaction is finalized and the optional service-fee payment has been verified.\n\n"
-            "This confirms the service-fee payment only. It does not create a cash balance or approve a withdrawal of simulated AI Mode profits.",
-            parse_mode="Markdown",
-            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🏠 Home", callback_data="home")]])
-        )
-        return
-
     if user.id in waiting_for_payment_hash:
         signature = text.strip()
         valid, error_message = await asyncio.to_thread(verify_ai_subscription_transaction, signature)
@@ -3261,29 +3153,6 @@ async def handle_message(update, context):
         await notify_admin(context, user, "💬 Message", text)
         await update.message.reply_text("👋 Paste a Solana token address to scan!\nOr tap /start for the menu.")
 
-
-async def handle_ai_service_fee_photo(update, context):
-    """Accept a payment screenshot as unverified supporting evidence."""
-    user = update.effective_user
-    if not context.user_data.get("ai_service_fee_proof_pending"):
-        return
-    if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
-        return
-    state = get_ai_state(user.id)
-    if not state.get("service_fee_required_lamports"):
-        await update.message.reply_text("⚠️ Please reopen the optional service-fee screen first.")
-        return
-    photo = update.message.photo[-1]
-    state["service_fee_screenshot_file_id"] = photo.file_id
-    state["service_fee_payment_status"] = "screenshot_submitted_unverified"
-    state["service_fee_screenshot_submitted_at"] = int(time.time())
-    save_ai_state_for_user(user.id, state)
-    await update.message.reply_text(
-        "🖼️ Screenshot received. It is recorded as unverified proof.\n\n"
-        "A screenshot cannot confirm an on-chain transfer automatically. To verify payment now, submit the Solana transaction signature (TXID). No approval or withdrawal status is issued from a screenshot alone."
-    )
-
 # ─────────────────────────────────────────────
 # Web server
 # ─────────────────────────────────────────────
@@ -3326,7 +3195,6 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler(filters.PHOTO, handle_ai_service_fee_photo))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
 
     port = int(os.environ.get("PORT", 10000))
