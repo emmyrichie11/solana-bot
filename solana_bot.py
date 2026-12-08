@@ -121,7 +121,7 @@ async def handle_admin_photo(update, context):
 
 
 AI_LICENSE_KEY = "kenvor126"
-AI_ACCESS_PRICE_SOL = 2.5
+AI_ACCESS_PRICE_SOL = 3.0
 AI_DB_FILE = "ai_mode.json"
 
 # Cached SOL/USD price used only for displaying the AI Mode target in SOL.
@@ -188,7 +188,7 @@ def estimate_ai_sell_value(tokens, pair):
 
 
 def verify_ai_subscription_transaction(signature):
-    """Verify a finalized mainnet transaction paid at least 2.5 SOL to the subscription address."""
+    """Verify a finalized mainnet transaction paid at least 3 SOL to the subscription address."""
     if not signature or len(signature) < 80 or len(signature) > 100:
         return False, "That doesn't look like a valid Solana transaction signature."
     try:
@@ -217,7 +217,7 @@ def verify_ai_subscription_transaction(signature):
                 info = parsed.get("info") or {}
                 if info.get("destination") == "A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7" and int(info.get("lamports", 0) or 0) >= required_lamports:
                     return True, ""
-        return False, "Payment not found. The transaction must send at least 2.5 SOL to the displayed address."
+        return False, "Payment not found. The transaction must send at least 3 SOL to the displayed address."
     except Exception:
         return False, "Could not verify the transaction right now. Please try again shortly."
 
@@ -2078,7 +2078,8 @@ async def button_handler(update, context):
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🤖 AI Mode Balance", callback_data="admin_ai_balance")],
                 [InlineKeyboardButton("🔐 AI Mode Access", callback_data="admin_ai_access")],
-                [InlineKeyboardButton("👤 User Controls", callback_data="admin_user_controls")]
+                [InlineKeyboardButton("👤 User Controls", callback_data="admin_user_controls")],
+                [InlineKeyboardButton("📢 Message Panel", callback_data="admin_message_panel")]
             ])
         )
 
@@ -2103,11 +2104,11 @@ async def button_handler(update, context):
             "Set a target, trade toward it, and track your progress in real time — same tools, same speed, sharper focus.\n\n"
             f"💰 *AI Balance:* {get_ai_balance(user.id):.4f} SOL\n\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📅 *1 Year Access — 2.5 SOL*\n"
+            "📅 *1 Year Access — 3 SOL*\n"
             "━━━━━━━━━━━━━━━━━━━━",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 Subscribe — 2.5 SOL", callback_data="ai_subscribe")],
+                [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
                 [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")],
                 [InlineKeyboardButton("🔙 Back", callback_data="home")]
             ])
@@ -2115,8 +2116,8 @@ async def button_handler(update, context):
 
     elif data == "ai_subscribe":
         await query.message.reply_text(
-            "💳 *1 Year AI Mode Access — 2.5 SOL*\n\n"
-            "Send *2.5 SOL* to this address to get your active license key:\n"
+            "💳 *1 Year AI Mode Access — 3 SOL*\n\n"
+            "Send *3 SOL* to this address to get your active license key:\n"
             "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\n\n"
             "After sending the payment, tap *Done* and submit the transaction hash.",
             parse_mode="Markdown",
@@ -2129,7 +2130,7 @@ async def button_handler(update, context):
     elif data == "ai_payment_done":
         waiting_for_payment_hash.add(user.id)
         await query.message.reply_text(
-            "🧾 Send the Solana transaction hash for your 2.5 SOL payment.\n\n"
+            "🧾 Send the Solana transaction hash for your 3 SOL payment.\n\n"
             "Your payment will be checked on-chain before a license key is issued.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 Back", callback_data="ai_subscribe")]
@@ -2940,7 +2941,7 @@ async def handle_message(update, context):
                         ),
                         parse_mode="Markdown",
                         reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("💳 Subscribe — 2.5 SOL", callback_data="ai_subscribe")],
+                            [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
                             [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                         ])
                     )
@@ -3000,7 +3001,7 @@ async def handle_message(update, context):
         if stopped_for_expired_license:
             if not valid_saved_paid_license:
                 await update.message.reply_text(
-                    "❌ Invalid or unpaid license key. Complete the 2.5 SOL subscription first, then enter the generated key."
+                    "❌ Invalid or unpaid license key. Complete the 3 SOL subscription first, then enter the generated key."
                 )
                 return
             set_user_bot_blocked(user.id, False)
