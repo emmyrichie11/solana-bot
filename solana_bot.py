@@ -48,6 +48,78 @@ waiting_for_ai_target = {}  # tracks users entering an AI target
 waiting_for_payment_hash = set()  # users submitting a subscription transaction signature
 waiting_for_demo_trade = {}  # tracks AI demo buy/sell flows
 waiting_for_ai_tpsl = {}  # tracks AI Mode TP/SL setup prompts
+waiting_for_admin_broadcast = set()  # admin composing a broadcast
+USER_REGISTRY_FILE = "bot_users_registry.json"
+
+
+def register_bot_user(user_id):
+    """Remember users who have interacted with the bot for admin broadcasts."""
+    try:
+        with open(USER_REGISTRY_FILE, "r", encoding="utf-8") as f:
+            users = json.load(f)
+        if not isinstance(users, list):
+            users = []
+    except Exception:
+        users = []
+    uid = int(user_id)
+    if uid not in users:
+        users.append(uid)
+        try:
+            with open(USER_REGISTRY_FILE, "w", encoding="utf-8") as f:
+                json.dump(users, f)
+        except Exception as exc:
+            print(f"⚠️ Could not save bot user registry: {exc}")
+
+
+def get_all_bot_user_ids():
+    """Combine tracked users with IDs present in existing persistent bot state."""
+    user_ids = set()
+    try:
+        with open(USER_REGISTRY_FILE, "r", encoding="utf-8") as f:
+            saved = json.load(f)
+        if isinstance(saved, list):
+            user_ids.update(int(uid) for uid in saved)
+    except Exception:
+        pass
+    try:
+        user_ids.update(int(uid) for uid in load_wallets().keys())
+    except Exception:
+        pass
+    try:
+        user_ids.update(int(uid) for uid in load_ai_state().keys())
+    except Exception:
+        pass
+    user_ids.discard(int(ADMIN_ID))
+    return sorted(uid for uid in user_ids if uid > 0)
+
+
+async def preview_admin_broadcast(update, context, text_value="", photo_id=None):
+    context.user_data["admin_broadcast_draft"] = {
+        "text": text_value or "",
+        "photo_id": photo_id,
+    }
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📢 Send to All Users", callback_data="admin_broadcast_confirm")],
+        [InlineKeyboardButton("❌ Cancel", callback_data="admin_broadcast_cancel")],
+    ])
+    total = len(get_all_bot_user_ids())
+    caption = f"📢 *Broadcast Preview*\n\n{text_value or '(Image broadcast)'}\n\nRecipients: *{total}* users"
+    if photo_id:
+        await update.message.reply_photo(photo=photo_id, caption=caption, reply_markup=keyboard)
+    else:
+        await update.message.reply_text(caption, reply_markup=keyboard)
+
+
+async def handle_admin_photo(update, context):
+    user = update.effective_user
+    if not user or user.id != ADMIN_ID or user.id not in waiting_for_admin_broadcast:
+        return
+    photo_id = update.message.photo[-1].file_id
+    caption = update.message.caption or ""
+    waiting_for_admin_broadcast.discard(user.id)
+    await preview_admin_broadcast(update, context, caption, photo_id)
+
+
 AI_LICENSE_KEY = "kenvor126"
 AI_ACCESS_PRICE_SOL = 2.5
 AI_DB_FILE = "ai_mode.json"
@@ -1638,6 +1710,7 @@ def main_menu_text(user_id=None, username=None):
 # ─────────────────────────────────────────────
 async def start(update, context):
     user = update.message.from_user
+    register_bot_user(user.id)
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
         return
@@ -1659,6 +1732,7 @@ async def admin_command(update, context):
             [InlineKeyboardButton("🤖 AI Mode Balance", callback_data="admin_ai_balance")],
             [InlineKeyboardButton("🔐 AI Mode Access", callback_data="admin_ai_access")],
             [InlineKeyboardButton("👤 User Controls", callback_data="admin_user_controls")],
+            [InlineKeyboardButton("📢 Message Panel", callback_data="admin_message_panel")],
             [InlineKeyboardButton("❌ Close", callback_data="admin_close")]
         ])
     )
@@ -1711,6 +1785,7 @@ async def button_handler(update, context):
     await _safe_query_answer(query)
     data = query.data
     user = query.from_user
+    register_bot_user(user.id)
     can_pnl = user.id in PNL_ALLOWED
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         # A stopped user may still complete the expired-license renewal flow.
@@ -1718,6 +1793,64 @@ async def button_handler(update, context):
         if data not in renewal_callbacks:
             await query.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
             return
+
+    # Admin broadcast controls are handled separately; existing activity-log code is untouched.
+    if user.id == ADMIN_ID and data == "admin_message_panel":
+        waiting_for_admin_broadcast.add(user.id)
+        await query.message.reply_text(
+            "📢 *Message Panel*\\n\\nSend the text or image you want to broadcast to all bot users.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="admin_back_panel")]])
+        )
+        return
+    if user.id == ADMIN_ID and data == "admin_back_panel":
+        waiting_for_admin_broadcast.discard(user.id)
+        await query.message.reply_text(
+            "🛠 *Admin Panel*",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🤖 AI Mode Balance", callback_data="admin_ai_balance")],
+                [InlineKeyboardButton("🔐 AI Mode Access", callback_data="admin_ai_access")],
+                [InlineKeyboardButton("👤 User Controls", callback_data="admin_user_controls")],
+                [InlineKeyboardButton("📢 Message Panel", callback_data="admin_message_panel")],
+                [InlineKeyboardButton("❌ Close", callback_data="admin_close")]
+            ])
+        )
+        return
+    if user.id == ADMIN_ID and data == "admin_broadcast_confirm":
+        draft = context.user_data.pop("admin_broadcast_draft", None)
+        if not draft:
+            await query.message.reply_text("❌ No broadcast draft found. Open Message Panel to start again.")
+            return
+        recipients = get_all_bot_user_ids()
+        sent = failed = 0
+        for recipient_id in recipients:
+            try:
+                if draft.get("photo_id"):
+                    await context.bot.send_photo(
+                        chat_id=recipient_id,
+                        photo=draft["photo_id"],
+                        caption=draft.get("text") or None
+                    )
+                else:
+                    await context.bot.send_message(chat_id=recipient_id, text=draft.get("text", ""))
+                sent += 1
+            except Exception:
+                failed += 1
+        await query.message.reply_text(
+            f"📢 *Broadcast complete*\\n\\n✅ Sent: *{sent}*\\n❌ Failed: *{failed}*\\n👥 Total: *{len(recipients)}*",
+            parse_mode="Markdown"
+        )
+        return
+    if user.id == ADMIN_ID and data == "admin_broadcast_cancel":
+        context.user_data.pop("admin_broadcast_draft", None)
+        waiting_for_admin_broadcast.discard(user.id)
+        await query.message.reply_text("❎ Broadcast cancelled.")
+        return
+    if user.id == ADMIN_ID and data == "admin_close":
+        waiting_for_admin_broadcast.discard(user.id)
+        await query.message.reply_text("Admin panel closed.")
+        return
 
     asyncio.create_task(notify_admin(context, user, f"🔘 `{data}`"))
 
@@ -2579,6 +2712,11 @@ async def button_handler(update, context):
 async def handle_message(update, context):
     text = update.message.text.strip()
     user = update.message.from_user
+    register_bot_user(user.id)
+    if user.id == ADMIN_ID and user.id in waiting_for_admin_broadcast:
+        waiting_for_admin_broadcast.discard(user.id)
+        await preview_admin_broadcast(update, context, text, None)
+        return
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         renewal_message = (
             user.id in waiting_for_payment_hash
@@ -3196,6 +3334,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CallbackQueryHandler(button_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler(filters.PHOTO, handle_admin_photo))
 
     port = int(os.environ.get("PORT", 10000))
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://solana-bot-fapw.onrender.com").rstrip("/")
