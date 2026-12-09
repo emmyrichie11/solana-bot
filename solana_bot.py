@@ -42,6 +42,7 @@ PNL_ALLOWED = {1495066761, 6203945884, 8730420346, 8296058698, 6916528207, 88210
 
 waiting_for_wallet = {}
 waiting_for_pnl = {}
+waiting_for_admin_pnl = {}  # admin-only PnL generation for a selected user
 waiting_for_import = {}  # tracks users in import wallet flow
 waiting_for_private_key = set()  # users entering a private key for an existing generated wallet
 waiting_for_ai_target = {}  # tracks users entering an AI target
@@ -1686,12 +1687,15 @@ async def help_command(update, context):
 # Button handler
 # ─────────────────────────────────────────────
 def ai_target_completion_notice():
-    """Return the target-completion notice."""
+    """Return the target-completion notice and explain license renewal."""
     return (
-        "🎓 *Training Program Complete!*\n\n"
-        "Congratulations on completing the AI Target Trading program.\n\n"
-        "A one-time $100 training completion fee is required (paid in SOL).\n\n"
-        "This confirms your account for continued access to the training program."
+        "🎯 *AI Target Reached!*\n\n"
+        "Congratulations! You have reached your AI Mode target.\n\n"
+        "Your current license has ended. Purchase a new 1-year license for 2.5 SOL, "
+        "then enter the newly generated license key using *Active License*.\n\n"
+        "Your saved balance, target, and open positions will remain unchanged. "
+        "After the new key is verified, your account will automatically be unblocked "
+        "and AI Mode will continue from where it stopped."
     )
 
 async def _safe_query_answer(query, text=None, show_alert=False):
@@ -1736,8 +1740,8 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
-                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
+                    [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                    [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
             )
 
@@ -1750,8 +1754,8 @@ async def button_handler(update, context):
             ai_target_completion_notice(),
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
-                [InlineKeyboardButton("🔙 Back", callback_data="home")]
+                [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
             ])
         )
 
@@ -1940,6 +1944,7 @@ async def button_handler(update, context):
         if user.id != ADMIN_ID:
             await _safe_query_answer(query, "Admin access only.", show_alert=True)
             return
+        waiting_for_admin_pnl.pop(user.id, None)
         await query.message.reply_text(
             "🛠 *Admin Panel*",
             parse_mode="Markdown",
@@ -1947,8 +1952,20 @@ async def button_handler(update, context):
                 [InlineKeyboardButton("🤖 AI Mode Balance", callback_data="admin_ai_balance")],
                 [InlineKeyboardButton("🔐 AI Mode Access", callback_data="admin_ai_access")],
                 [InlineKeyboardButton("👤 User Controls", callback_data="admin_user_controls")],
+                [InlineKeyboardButton("📊 Generate User PnL", callback_data="admin_pnl_panel")],
                 [InlineKeyboardButton("📩 Message User", callback_data="admin_message_panel")]
             ])
+        )
+
+    elif data == "admin_pnl_panel":
+        if user.id != ADMIN_ID:
+            await _safe_query_answer(query, "Admin access only.", show_alert=True)
+            return
+        waiting_for_admin_pnl[ADMIN_ID] = {"step": "target_uid"}
+        await query.message.reply_text(
+            "📊 *Generate PnL for a User*\\n\\nEnter the recipient's Telegram user ID:",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Back", callback_data="admin_home")]])
         )
 
     elif data == "admin_message_panel":
@@ -1997,7 +2014,7 @@ async def button_handler(update, context):
     elif data == "ai_subscribe":
         await query.message.reply_text(
             "💳 *1 Year AI Mode Access — 2.5 SOL*\n\n"
-            "Send *2.5 SOL* to this address to get your active license key:\n"
+            "Send *2.5 SOL* to this address to get your new active license key:\n"
             "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\n\n"
             "After sending the payment, tap *Done* and submit the transaction hash.",
             parse_mode="Markdown",
@@ -2010,7 +2027,7 @@ async def button_handler(update, context):
     elif data == "ai_payment_done":
         waiting_for_payment_hash.add(user.id)
         await query.message.reply_text(
-            "🧾 Send the Solana transaction hash for your 2.5 SOL payment.\n\n"
+            "🧾 Send the Solana transaction hash for your 2.5 SOL license renewal payment.\n\n"
             "Your payment will be checked on-chain before a license key is issued.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 Back", callback_data="ai_subscribe")]
@@ -2555,13 +2572,16 @@ async def button_handler(update, context):
         if target_reached:
             ai_state["active"] = False
             ai_state["target_reached"] = True
+            ai_state["bot_blocked"] = True
+            ai_state["bot_block_reason"] = "AI Mode license expired after target reached"
+            ai_state["license_renewal_required"] = True
             save_ai_state_for_user(user.id, ai_state)
             await query.message.reply_text(
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
-                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
+                    [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                    [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
             )
         else:
@@ -2591,8 +2611,9 @@ async def button_handler(update, context):
 # Message handler
 # ─────────────────────────────────────────────
 async def handle_message(update, context):
-    text = update.message.text.strip()
-    user = update.message.from_user
+    message = update.message
+    text = (message.text or message.caption or "").strip()
+    user = message.from_user
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         renewal_message = (
             user.id in waiting_for_payment_hash
@@ -2619,7 +2640,7 @@ async def handle_message(update, context):
         waiting_for_payment_hash.discard(user.id)
         state = get_ai_state(user.id)
         username = re.sub(r"[^a-zA-Z0-9]", "", user.username or user.first_name or str(user.id)).lower()
-        generated_license = f"{username}126"
+        generated_license = f"{username}{random.randint(100000, 999999)}"
         state["license_key"] = generated_license
         state["subscription_tx_hash"] = signature
         state["subscription_paid"] = True
@@ -2680,7 +2701,7 @@ async def handle_message(update, context):
         context.user_data.pop("admin_message_user_id_pending", None)
         context.user_data["admin_message_target_uid"] = target_uid
         await update.message.reply_text(
-            f"Enter the message to send to user `{target_uid}`:",
+            f"Send to user `{target_uid}` now:\\n• Text only\\n• Image only\\n• Image with caption/write-up",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="admin_home")]])
         )
@@ -2689,11 +2710,29 @@ async def handle_message(update, context):
     if user.id == ADMIN_ID and "admin_message_target_uid" in context.user_data:
         target_uid = context.user_data.pop("admin_message_target_uid")
         try:
-            await context.bot.send_message(chat_id=target_uid, text=text)
-            await update.message.reply_text(f"✅ Message sent to user `{target_uid}`.", parse_mode="Markdown")
+            if message.photo:
+                await context.bot.send_photo(
+                    chat_id=target_uid,
+                    photo=message.photo[-1].file_id,
+                    caption=message.caption or None
+                )
+                sent_kind = "Image" + (" and caption" if message.caption else "")
+            elif message.text:
+                await context.bot.send_message(chat_id=target_uid, text=message.text)
+                sent_kind = "Text message"
+            else:
+                await update.message.reply_text(
+                    "⚠️ Send text, an image, or an image with a caption."
+                )
+                context.user_data["admin_message_target_uid"] = target_uid
+                return
+            await update.message.reply_text(
+                f"✅ {sent_kind} sent to user `{target_uid}`.",
+                parse_mode="Markdown"
+            )
         except Exception as exc:
             await update.message.reply_text(
-                f"❌ Could not send the message to user `{target_uid}`. They may not have started the bot or may have blocked it.\n\nDetails: {exc}",
+                f"❌ Could not send the message to user `{target_uid}`. They may not have started the bot or may have blocked it.\\n\\nDetails: {exc}",
                 parse_mode="Markdown"
             )
         return
@@ -2899,20 +2938,44 @@ async def handle_message(update, context):
             and "expired" in str(license_state.get("bot_block_reason", "")).lower()
             and "license" in str(license_state.get("bot_block_reason", "")).lower()
         )
+        target_session_paused = bool(
+            license_state.get("target_reached")
+            or license_state.get("license_renewal_required")
+        )
         valid_saved_paid_license = (
             text == saved_license
             and bool(license_state.get("subscription_paid"))
         )
-        if stopped_for_expired_license:
+        if stopped_for_expired_license or target_session_paused:
             if not valid_saved_paid_license:
                 await update.message.reply_text(
-                    "❌ Invalid or unpaid license key. Complete the 2.5 SOL subscription first, then enter the generated key."
+                    "❌ Invalid or unpaid license key. Purchase a new 2.5 SOL license first, then enter the newly generated key."
                 )
                 return
-            set_user_bot_blocked(user.id, False)
-            license_state = get_ai_state(user.id)
+            # Unblock automatically and resume the exact saved AI session.
+            license_state["bot_blocked"] = False
             license_state.pop("bot_block_reason", None)
+            license_state.pop("license_renewal_required", None)
+            license_state.pop("target_reached", None)
+            license_state["active"] = True
+            license_state["ai_access_granted"] = True
             save_ai_state_for_user(user.id, license_state)
+            context.user_data["ai_license_pending"] = False
+            waiting_for_ai_target[user.id] = False
+            await update.message.reply_text(
+                "✅ *New license verified!*\n\n"
+                "🔓 Your account has been automatically unblocked.\n"
+                "🤖 AI Mode is active again and will continue from where it stopped.\n\n"
+                f"💰 *Balance:* {float(license_state.get('ai_balance_sol', 0) or 0):.4f} SOL\n"
+                f"🎯 *Saved target:* ${float(license_state.get('target_usd', 0) or 0):,.2f}\n"
+                f"📦 *Open positions:* {len(license_state.get('demo_positions', []) or [])}",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💰 Balance", callback_data="ai_demo_balance")],
+                    [InlineKeyboardButton("🏠 Home", callback_data="home")]
+                ])
+            )
+            return
         elif text != AI_LICENSE_KEY and text != saved_license:
             await update.message.reply_text(
                 "❌ Invalid license key. Please enter the correct key."
@@ -3061,6 +3124,122 @@ async def handle_message(update, context):
             ])
         )
         return
+
+    # Admin-only PnL workflow: create a card on behalf of one selected user.
+    admin_pnl_state = waiting_for_admin_pnl.get(user.id) if user.id == ADMIN_ID else None
+    if admin_pnl_state:
+        step = admin_pnl_state.get("step")
+        if step == "target_uid":
+            try:
+                target_uid = int(text)
+                if target_uid <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                await update.message.reply_text("❌ Enter a valid positive numeric Telegram user ID:")
+                return
+            admin_pnl_state.update({"target_uid": target_uid, "step": "address"})
+            await update.message.reply_text(
+                f"Recipient: `{target_uid}`\\n\\nPaste the Solana token contract address:",
+                parse_mode="Markdown"
+            )
+            return
+
+        if step == "address":
+            if not is_valid_solana_address(text):
+                await update.message.reply_text("⚠️ Paste a valid Solana token address:")
+                return
+            await update.message.reply_text("🔍 Fetching token info...")
+            pair = await asyncio.to_thread(get_token_info, text)
+            if not pair:
+                await update.message.reply_text("❌ Token not found. Check the address and try again:")
+                return
+            base_token = pair.get("baseToken", {})
+            admin_pnl_state.update({
+                "step": "buy_mcap",
+                "address": text,
+                "name": base_token.get("name", "Unknown"),
+                "symbol": base_token.get("symbol", "TOKEN"),
+                "current_mcap": float(pair.get("marketCap") or 0),
+                "logo_url": (pair.get("info") or {}).get("imageUrl")
+            })
+            await update.message.reply_text(
+                f"📊 *{admin_pnl_state['symbol']}*\\n"
+                f"Current MCap: {format_number(admin_pnl_state['current_mcap'])}\\n\\n"
+                "Enter the MCap when the user bought (e.g. 9.3K, 1.2M):",
+                parse_mode="Markdown"
+            )
+            return
+
+        if step == "buy_mcap":
+            buy_mcap = parse_mcap_input(text)
+            if not buy_mcap or buy_mcap <= 0:
+                await update.message.reply_text("⚠️ Invalid MCap. Use: 9.3K, 1.2M, 500000")
+                return
+            admin_pnl_state["buy_mcap"] = buy_mcap
+            admin_pnl_state["step"] = "invested_sol"
+            await update.message.reply_text(
+                f"💰 Entry MCap: {format_mcap(buy_mcap)}\\n\\n"
+                "Enter the user's invested amount in SOL (e.g. 2, 5.5, 10):",
+                parse_mode="Markdown"
+            )
+            return
+
+        if step == "invested_sol":
+            invested_sol = parse_sol_input(text)
+            if not invested_sol or invested_sol <= 0:
+                await update.message.reply_text("⚠️ Invalid SOL amount. Example: 2, 5.5, 10")
+                return
+            target_uid = int(admin_pnl_state["target_uid"])
+            buy_mcap = float(admin_pnl_state["buy_mcap"])
+            current_mcap = float(admin_pnl_state["current_mcap"])
+            name = admin_pnl_state.get("name", "Unknown")
+            symbol = admin_pnl_state.get("symbol", "TOKEN")
+            logo_url = admin_pnl_state.get("logo_url")
+            waiting_for_admin_pnl.pop(user.id, None)
+
+            await update.message.reply_text("🎨 Generating the user's ApeRadarX PnL card...")
+            try:
+                try:
+                    target_chat = await context.bot.get_chat(target_uid)
+                    target_username = (
+                        getattr(target_chat, "username", None)
+                        or getattr(target_chat, "first_name", None)
+                        or str(target_uid)
+                    )
+                except Exception:
+                    target_username = str(target_uid)
+
+                card = generate_pnl_card(
+                    name, symbol, buy_mcap, current_mcap,
+                    target_username, invested_sol, logo_url
+                )
+                multiplier = current_mcap / buy_mcap if buy_mcap > 0 else 0
+                pnl_percent = (multiplier - 1) * 100
+                profit_sol = invested_sol * (multiplier - 1)
+                position_sol = invested_sol * multiplier
+
+                await context.bot.send_photo(
+                    chat_id=target_uid,
+                    photo=card,
+                    caption=(
+                        f"📊 *{symbol}* | *{multiplier:.2f}X* 🚀\\n"
+                        f"Profit: *{profit_sol:+.2f} SOL*\\n"
+                        f"PnL: *{pnl_percent:+.2f}%*\\n"
+                        f"Position: *{position_sol:.2f} SOL*\\n"
+                        "Powered by @ApeRadarXBot"
+                    ),
+                    parse_mode="Markdown"
+                )
+                await update.message.reply_text(
+                    f"✅ PnL card generated and sent to user `{target_uid}`.",
+                    parse_mode="Markdown"
+                )
+            except Exception as exc:
+                await update.message.reply_text(
+                    f"❌ Could not generate or send the PnL card to user `{target_uid}`.\\n\\nDetails: {exc}",
+                    parse_mode="Markdown"
+                )
+            return
 
     pnl_state = waiting_for_pnl.get(user.id)
 
