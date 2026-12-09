@@ -2701,7 +2701,7 @@ async def handle_message(update, context):
         context.user_data.pop("admin_message_user_id_pending", None)
         context.user_data["admin_message_target_uid"] = target_uid
         await update.message.reply_text(
-            f"Send to user `{target_uid}` now:\\n• Text only\\n• Image only\\n• Image with caption/write-up",
+            f"Send to user `{target_uid}` now:\n• Text only\n• Image only\n• Image with caption/write-up",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("❌ Cancel", callback_data="admin_home")]])
         )
@@ -3418,7 +3418,7 @@ if __name__ == "__main__":
     app.add_handler(CommandHandler("help", help_command))
     app.add_handler(CommandHandler("admin", admin_command))
     app.add_handler(CallbackQueryHandler(button_handler))
-    app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_message))
+    app.add_handler(MessageHandler((filters.TEXT & ~filters.COMMAND) | filters.PHOTO, handle_message))
 
     port = int(os.environ.get("PORT", 10000))
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "https://solana-bot-fapw.onrender.com").rstrip("/")
