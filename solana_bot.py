@@ -746,14 +746,15 @@ def user_bot_blocked(user_id):
 
 
 def is_license_expiry_block(state):
-    """Only explicit expired-license blocks may show license renewal notices."""
-    if not isinstance(state, dict):
+    """Only a block explicitly recorded as an expired-license block may show renewal notices.
+
+    Do not use the renewal flag by itself: it can be stale when an administrator
+    later blocks the same user for an unrelated reason.
+    """
+    if not isinstance(state, dict) or not state.get("bot_blocked"):
         return False
-    reason = str(state.get("bot_block_reason", "") or "").lower()
-    return bool(
-        state.get("license_renewal_required")
-        or ("license" in reason and "expired" in reason)
-    )
+    reason = str(state.get("bot_block_reason", "") or "").strip().lower()
+    return "license" in reason and "expired" in reason
 
 
 def set_user_bot_blocked(user_id, blocked):
@@ -1662,8 +1663,7 @@ async def start(update, context):
                     [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
             )
-        else:
-            await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
+        # Non-license blocks stay silent; only expired-license blocks show renewal notices.
         return
     waiting_for_wallet[user.id] = False
     waiting_for_pnl[user.id] = None
@@ -1692,7 +1692,6 @@ async def admin_command(update, context):
 async def help_command(update, context):
     user = update.message.from_user
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
         return
     await notify_admin(context, user, "❓ /help")
     await update.message.reply_text(
@@ -1753,7 +1752,6 @@ async def button_handler(update, context):
         renewal_callbacks = {"ai_mode", "ai_subscribe", "ai_payment_done", "ai_license"}
         blocked_state = get_ai_state(user.id)
         if not is_license_expiry_block(blocked_state) or data not in renewal_callbacks:
-            await query.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
             return
 
     asyncio.create_task(notify_admin(context, user, f"🔘 `{data}`"))
@@ -2656,7 +2654,6 @@ async def handle_message(update, context):
             )
         )
         if not renewal_message:
-            await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
             return
     if text == "/cancel" and (user.id in waiting_for_private_key or waiting_for_import.get(user.id)):
         waiting_for_private_key.discard(user.id)
@@ -2910,8 +2907,8 @@ async def handle_message(update, context):
                                f"Target ID: {target_uid}")
 
             reason_is_expired_license = "expired" in reason.lower() and "license" in reason.lower()
+            target_state = get_ai_state(target_uid)
             if reason_is_expired_license:
-                target_state = get_ai_state(target_uid)
                 target_state["license_renewal_required"] = True
                 save_ai_state_for_user(target_uid, target_state)
                 try:
@@ -2931,6 +2928,9 @@ async def handle_message(update, context):
                     )
                 except Exception:
                     pass
+            else:
+                target_state.pop("license_renewal_required", None)
+                save_ai_state_for_user(target_uid, target_state)
             return
 
         try:
