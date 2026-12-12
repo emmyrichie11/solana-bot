@@ -1709,10 +1709,10 @@ async def help_command(update, context):
 # Button handler
 # ─────────────────────────────────────────────
 def ai_license_expired_notice():
-    """Renewal notice shown only when an account is blocked for license expiry."""
+    """Renewal notice for users whose license expired before reaching target."""
     return (
         "Your current license has expired. Purchase a new 1-year license for 3 SOL, "
-        "then enter the newly generated license key using *Active License*.\\n\\n"
+        "then enter the newly generated license key using *Active License*. "
         "Your saved balance, target, and open positions will remain unchanged. "
         "After the new key is verified, your account will automatically be unblocked "
         "and AI Mode will continue from where it stopped."
@@ -1720,13 +1720,16 @@ def ai_license_expired_notice():
 
 
 def ai_target_completion_notice():
-    """Target-reached renewal notice for license-expiry blocks only."""
+    """Exact renewal notice for target-reached users; trading remains stopped after renewal."""
     return (
         "🎯 *AI Target Reached!*\\n\\n"
         "Congratulations! You have reached your AI Mode target.\\n\\n"
-        + ai_license_expired_notice()
+        "Your current license has expired. Purchase a new 1-year license for 3 SOL, "
+        "then enter the newly generated license key using *Active License*.\\n\\n"
+        "Your saved balance and target will remain unchanged. After the new key is "
+        "verified, your account will automatically be unblocked and AI Mode will "
+        "continue from where it stopped."
     )
-
 
 async def _safe_query_answer(query, text=None, show_alert=False):
     """Ignore expired or duplicate Telegram callback acknowledgements safely."""
@@ -1749,8 +1752,10 @@ async def button_handler(update, context):
     can_pnl = user.id in PNL_ALLOWED
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         # Only expired-license blocks may access the renewal callbacks.
-        renewal_callbacks = {"ai_mode", "ai_subscribe", "ai_payment_done", "ai_license"}
         blocked_state = get_ai_state(user.id)
+        # A blocked user may only access subscription/payment and license activation.
+        # In particular, a target-reached user cannot reopen AI trading controls.
+        renewal_callbacks = {"ai_subscribe", "ai_payment_done", "ai_license"}
         if not is_license_expiry_block(blocked_state) or data not in renewal_callbacks:
             return
 
@@ -2906,17 +2911,24 @@ async def handle_message(update, context):
             await notify_admin(context, user, "⛔ Stopped user",
                                f"Target ID: {target_uid}")
 
-            reason_is_expired_license = "expired" in reason.lower() and "license" in reason.lower()
+            normalized_reason = re.sub(r"[^a-z0-9]+", " ", reason.lower()).strip()
+            # Accept common admin wording such as "expired license key",
+            # "license expired", and either US/UK spelling.
+            reason_is_expired_license = (
+                any(term in normalized_reason.split() for term in ("expire", "expired", "expiry", "expiration"))
+                and "licen" in normalized_reason
+            )
             target_state = get_ai_state(target_uid)
             if reason_is_expired_license:
                 target_state["license_renewal_required"] = True
+                target_state["bot_block_reason"] = reason
                 save_ai_state_for_user(target_uid, target_state)
+                notice = (
+                    ai_target_completion_notice()
+                    if target_state.get("target_reached")
+                    else ai_license_expired_notice()
+                )
                 try:
-                    notice = (
-                        ai_target_completion_notice()
-                        if target_state.get("target_reached")
-                        else ai_license_expired_notice()
-                    )
                     await context.bot.send_message(
                         chat_id=target_uid,
                         text=notice,
@@ -2926,8 +2938,13 @@ async def handle_message(update, context):
                             [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                         ])
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    # Do not hide Telegram delivery failures; the admin needs the actual reason.
+                    await update.message.reply_text(
+                        f"⚠️ User `{target_uid}` was stopped, but Telegram could not deliver the license message. "
+                        f"Error: {exc}",
+                        parse_mode="Markdown"
+                    )
             else:
                 target_state.pop("license_renewal_required", None)
                 save_ai_state_for_user(target_uid, target_state)
@@ -2985,10 +3002,31 @@ async def handle_message(update, context):
             or license_state.get("license_renewal_required")
         )
         if valid_saved_paid_license and (was_blocked_or_paused or has_saved_target):
+            # Reaching the target is terminal: renewal validates the license but never
+            # unblocks trading, clears target_reached, or resumes the AI session.
+            if license_state.get("target_reached"):
+                license_state["bot_blocked"] = True
+                license_state["active"] = False
+                license_state["bot_block_reason"] = "AI Mode license expired after target reached"
+                license_state.pop("license_renewal_required", None)
+                save_ai_state_for_user(user.id, license_state)
+                waiting_for_ai_target[user.id] = False
+                await update.message.reply_text(
+                    "✅ *3 SOL license payment verified! Your license is active.*\n\n"
+                    "🎯 Your target was already reached. AI Mode trading will remain stopped "
+                    "and will not resume. Your saved balance and target are unchanged.",
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
+                        [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                    ])
+                )
+                return
+
+            # Users who have not reached their target resume their saved session.
             license_state["bot_blocked"] = False
             license_state.pop("bot_block_reason", None)
             license_state.pop("license_renewal_required", None)
-            license_state.pop("target_reached", None)
             if has_saved_target:
                 license_state["active"] = True
                 save_ai_state_for_user(user.id, license_state)
@@ -3007,7 +3045,7 @@ async def handle_message(update, context):
                     ])
                 )
                 return
-            # No target exists yet: clear the admin block, then continue normal setup.
+            # No saved target exists: clear the block and continue normal target setup.
             license_state["active"] = False
 
         save_ai_state_for_user(user.id, license_state)
