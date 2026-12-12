@@ -1712,7 +1712,7 @@ def ai_license_expired_notice():
     """Renewal notice shown only when an account is blocked for license expiry."""
     return (
         "Your current license has expired. Purchase a new 1-year license for 3 SOL, "
-        "then enter the newly generated license key using *Active License*.\\n\\n"
+        "then enter the newly generated license key using *Active License*. "
         "Your saved balance, target, and open positions will remain unchanged. "
         "After the new key is verified, your account will automatically be unblocked "
         "and AI Mode will continue from where it stopped."
