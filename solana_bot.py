@@ -1655,13 +1655,18 @@ async def start(update, context):
         blocked_state = get_ai_state(user.id)
         if is_license_expiry_block(blocked_state) and blocked_state.get("ai_access_granted"):
             notice = ai_target_completion_notice() if blocked_state.get("target_reached") else ai_license_expired_notice()
-            await update.message.reply_text(
-                notice,
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup([
+            renewal_keyboard = (
+                InlineKeyboardMarkup([[InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]])
+                if blocked_state.get("target_reached")
+                else InlineKeyboardMarkup([
                     [InlineKeyboardButton("💳 Buy License — 3 SOL", callback_data="ai_subscribe")],
                     [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
+            )
+            await update.message.reply_text(
+                notice,
+                parse_mode="Markdown",
+                reply_markup=renewal_keyboard
             )
         # Non-license blocks stay silent; only expired-license blocks show renewal notices.
         return
@@ -1722,10 +1727,10 @@ def ai_license_expired_notice():
 def ai_target_completion_notice():
     """Exact renewal notice for target-reached users; trading remains stopped after renewal."""
     return (
-        "🎯 *AI Target Reached!*\\n\\n"
-        "Congratulations! You have reached your AI Mode target.\\n\\n"
+        "🎯 *AI Target Reached!*\n\n"
+        "Congratulations! You have reached your AI Mode target.\n\n"
         "Your current license has expired. Purchase a new 1-year license for 3 SOL, "
-        "then enter the newly generated license key using *Active License*.\\n\\n"
+        "then enter the newly generated license key using *Active License*.\n\n"
         "Your saved balance and target will remain unchanged. After the new key is "
         "verified, your account will automatically be unblocked and AI Mode will "
         "continue from where it stopped."
@@ -1755,7 +1760,11 @@ async def button_handler(update, context):
         blocked_state = get_ai_state(user.id)
         # A blocked user may only access subscription/payment and license activation.
         # In particular, a target-reached user cannot reopen AI trading controls.
-        renewal_callbacks = {"ai_subscribe", "ai_payment_done", "ai_license"}
+        renewal_callbacks = {"ai_subscribe", "ai_payment_done"}
+        if blocked_state.get("target_reached") and blocked_state.get("subscription_paid") and blocked_state.get("license_key"):
+            renewal_callbacks.add("ai_license")
+        elif not blocked_state.get("target_reached"):
+            renewal_callbacks.add("ai_license")
         if not is_license_expiry_block(blocked_state) or data not in renewal_callbacks:
             return
 
@@ -1775,8 +1784,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
-                    [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                    [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
                 ])
             )
 
@@ -2615,8 +2623,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
-                    [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                    [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
                 ])
             )
         else:
@@ -2691,6 +2698,8 @@ async def handle_message(update, context):
             "Copy this key, open *Active License*, and paste it to continue.",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+            ]) if get_ai_state(user.id).get("target_reached") else InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")],
                 [InlineKeyboardButton("🏠 Home", callback_data="home")]
             ])
@@ -2933,10 +2942,16 @@ async def handle_message(update, context):
                         chat_id=target_uid,
                         text=notice,
                         parse_mode="Markdown",
-                        reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
-                            [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
-                        ])
+                        reply_markup=(
+                            InlineKeyboardMarkup([
+                                [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
+                            ])
+                            if target_state.get("target_reached")
+                            else InlineKeyboardMarkup([
+                                [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
+                                [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                            ])
+                        )
                     )
                 except Exception as exc:
                     # Do not hide Telegram delivery failures; the admin needs the actual reason.
@@ -3017,8 +3032,7 @@ async def handle_message(update, context):
                     "and will not resume. Your saved balance and target are unchanged.",
                     parse_mode="Markdown",
                     reply_markup=InlineKeyboardMarkup([
-                        [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
-                        [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                        [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
                     ])
                 )
                 return
