@@ -1720,16 +1720,17 @@ def ai_license_expired_notice():
 
 
 def ai_target_completion_notice():
-    """Exact renewal notice for target-reached users; trading remains stopped after renewal."""
+    """Target-reached notice; this user remains stopped and AI trading never resumes."""
     return (
-        "🎯 *AI Target Reached!*\\n\\n"
-        "Congratulations! You have reached your AI Mode target.\\n\\n"
+        "🎯 *AI Target Reached!*\n\n"
+        "Congratulations! You have reached your AI Mode target.\n\n"
         "Your current license has expired. Purchase a new 1-year license for 3 SOL, "
-        "then enter the newly generated license key using *Active License*.\\n\\n"
+        "then enter the newly generated license key using *Active License*.\n\n"
         "Your saved balance and target will remain unchanged. After the new key is "
-        "verified, your account will automatically be unblocked and AI Mode will "
-        "continue from where it stopped."
+        "verified, your account will remain stopped because your target has already "
+        "been reached. AI Mode trading will not resume."
     )
+
 
 async def _safe_query_answer(query, text=None, show_alert=False):
     """Ignore expired or duplicate Telegram callback acknowledgements safely."""
@@ -2911,23 +2912,17 @@ async def handle_message(update, context):
             await notify_admin(context, user, "⛔ Stopped user",
                                f"Target ID: {target_uid}")
 
-            normalized_reason = re.sub(r"[^a-z0-9]+", " ", reason.lower()).strip()
-            reason_words = set(normalized_reason.split())
-            reason_is_expired_license = (
-                "expired" in reason_words
-                and ("license" in reason_words or "licence" in reason_words)
-            )
+            reason_is_expired_license = "expired" in reason.lower() and "license" in reason.lower()
             target_state = get_ai_state(target_uid)
             if reason_is_expired_license:
                 target_state["license_renewal_required"] = True
-                target_state["bot_block_reason"] = reason
                 save_ai_state_for_user(target_uid, target_state)
-                notice = (
-                    ai_target_completion_notice()
-                    if target_state.get("target_reached")
-                    else ai_license_expired_notice()
-                )
                 try:
+                    notice = (
+                        ai_target_completion_notice()
+                        if target_state.get("target_reached")
+                        else ai_license_expired_notice()
+                    )
                     await context.bot.send_message(
                         chat_id=target_uid,
                         text=notice,
@@ -2937,24 +2932,11 @@ async def handle_message(update, context):
                             [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                         ])
                     )
-                    await update.message.reply_text(
-                        f"✅ User `{target_uid}` stopped. The expired-license message was sent.",
-                        parse_mode="Markdown"
-                    )
-                except Exception as exc:
-                    # Do not hide Telegram delivery failures; the admin needs the actual reason.
-                    await update.message.reply_text(
-                        f"⚠️ User `{target_uid}` was stopped, but Telegram could not deliver the license message. "
-                        f"Error: {exc}",
-                        parse_mode="Markdown"
-                    )
+                except Exception:
+                    pass
             else:
                 target_state.pop("license_renewal_required", None)
                 save_ai_state_for_user(target_uid, target_state)
-                await update.message.reply_text(
-                    f"✅ User `{target_uid}` stopped. No license message was sent because the reason was not an expired license.",
-                    parse_mode="Markdown"
-                )
             return
 
         try:
