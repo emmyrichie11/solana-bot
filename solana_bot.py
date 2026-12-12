@@ -50,7 +50,7 @@ waiting_for_payment_hash = set()  # users submitting a subscription transaction 
 waiting_for_demo_trade = {}  # tracks AI demo buy/sell flows
 waiting_for_ai_tpsl = {}  # tracks AI Mode TP/SL setup prompts
 AI_LICENSE_KEY = "kenvor126"
-AI_ACCESS_PRICE_SOL = 2.5
+AI_ACCESS_PRICE_SOL = 3.0
 AI_DB_FILE = "ai_mode.json"
 
 # Cached SOL/USD price used only for displaying the AI Mode target in SOL.
@@ -117,7 +117,7 @@ def estimate_ai_sell_value(tokens, pair):
 
 
 def verify_ai_subscription_transaction(signature):
-    """Verify a finalized mainnet transaction paid at least 2.5 SOL to the subscription address."""
+    """Verify a finalized mainnet transaction paid at least 3 SOL to the subscription address."""
     if not signature or len(signature) < 80 or len(signature) > 100:
         return False, "That doesn't look like a valid Solana transaction signature."
     try:
@@ -146,7 +146,7 @@ def verify_ai_subscription_transaction(signature):
                 info = parsed.get("info") or {}
                 if info.get("destination") == "A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7" and int(info.get("lamports", 0) or 0) >= required_lamports:
                     return True, ""
-        return False, "Payment not found. The transaction must send at least 2.5 SOL to the displayed address."
+        return False, "Payment not found. The transaction must send at least 3 SOL to the displayed address."
     except Exception:
         return False, "Could not verify the transaction right now. Please try again shortly."
 
@@ -1640,7 +1640,17 @@ def main_menu_text(user_id=None, username=None):
 async def start(update, context):
     user = update.message.from_user
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
+        blocked_state = get_ai_state(user.id)
+        if blocked_state.get("ai_access_granted"):
+            await update.message.reply_text(
+                "🔒 Your access is currently stopped. If you have paid for a new 3 SOL license, activate it below. You can also purchase a new license and submit its transaction hash.",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💳 Buy License — 3 SOL", callback_data="ai_subscribe")],
+                    [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                ])
+            )
+        else:
+            await update.message.reply_text("🔒 Your access to this bot has been disabled by the admin.")
         return
     waiting_for_wallet[user.id] = False
     waiting_for_pnl[user.id] = None
@@ -1691,7 +1701,7 @@ def ai_target_completion_notice():
     return (
         "🎯 *AI Target Reached!*\n\n"
         "Congratulations! You have reached your AI Mode target.\n\n"
-        "Your current license has ended. Purchase a new 1-year license for 2.5 SOL, "
+        "Your current license has ended. Purchase a new 1-year license for 3 SOL, "
         "then enter the newly generated license key using *Active License*.\n\n"
         "Your saved balance, target, and open positions will remain unchanged. "
         "After the new key is verified, your account will automatically be unblocked "
@@ -1740,7 +1750,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                    [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
                     [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
             )
@@ -1754,7 +1764,7 @@ async def button_handler(update, context):
             ai_target_completion_notice(),
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
                 [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
             ])
         )
@@ -2001,11 +2011,11 @@ async def button_handler(update, context):
             "Set a target, trade toward it, and track your progress in real time — same tools, same speed, sharper focus.\n\n"
             f"💰 *AI Balance:* {get_ai_balance(user.id):.4f} SOL\n\n"
             "━━━━━━━━━━━━━━━━━━━━\n"
-            "📅 *1 Year Access — 2.5 SOL*\n"
+            "📅 *1 Year Access — 3 SOL*\n"
             "━━━━━━━━━━━━━━━━━━━━",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 Subscribe — 2.5 SOL", callback_data="ai_subscribe")],
+                [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
                 [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")],
                 [InlineKeyboardButton("🔙 Back", callback_data="home")]
             ])
@@ -2013,8 +2023,8 @@ async def button_handler(update, context):
 
     elif data == "ai_subscribe":
         await query.message.reply_text(
-            "💳 *1 Year AI Mode Access — 2.5 SOL*\n\n"
-            "Send *2.5 SOL* to this address to get your new active license key:\n"
+            "💳 *1 Year AI Mode Access — 3 SOL*\n\n"
+            "Send *3 SOL* to this address to get your new active license key:\n"
             "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\n\n"
             "After sending the payment, tap *Done* and submit the transaction hash.",
             parse_mode="Markdown",
@@ -2027,7 +2037,7 @@ async def button_handler(update, context):
     elif data == "ai_payment_done":
         waiting_for_payment_hash.add(user.id)
         await query.message.reply_text(
-            "🧾 Send the Solana transaction hash for your 2.5 SOL license renewal payment.\n\n"
+            "🧾 Send the Solana transaction hash for your 3 SOL license renewal payment.\n\n"
             "Your payment will be checked on-chain before a license key is issued.",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("🔙 Back", callback_data="ai_subscribe")]
@@ -2580,7 +2590,7 @@ async def button_handler(update, context):
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Buy New License — 2.5 SOL", callback_data="ai_subscribe")],
+                    [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
                     [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
                 ])
             )
@@ -2875,25 +2885,21 @@ async def handle_message(update, context):
 
             reason_is_expired_license = "expired" in reason.lower() and "license" in reason.lower()
             try:
-                if reason_is_expired_license:
-                    await context.bot.send_message(
-                        chat_id=target_uid,
-                        text=(
-                            "🔒 *AI Mode access stopped*\n\n"
-                            f"*Reason:* {reason}\n\n"
-                            "Your license has expired. Subscribe again to continue using AI Mode."
-                        ),
-                        parse_mode="Markdown",
-                        reply_markup=InlineKeyboardMarkup([
-                            [InlineKeyboardButton("💳 Subscribe — 2.5 SOL", callback_data="ai_subscribe")],
-                            [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
-                        ])
-                    )
-                else:
-                    await context.bot.send_message(
-                        chat_id=target_uid,
-                        text=f"🔒 Your access to this bot has been stopped.\n\nReason: {reason}"
-                    )
+                notice = (
+                    "🔒 *AI Mode access stopped*\n\n"
+                    f"*Reason:* {reason}\n\n"
+                    + ("Your license has expired. " if reason_is_expired_license else "Your account is stopped by the admin. ")
+                    + "To request automatic reactivation, pay for a 3 SOL license, submit the transaction hash, and enter the generated key using Active License. Your saved AI trading balance, target, and positions will be preserved."
+                )
+                await context.bot.send_message(
+                    chat_id=target_uid,
+                    text=notice,
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")],
+                        [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                    ])
+                )
             except Exception as exc:
                 print(f"⚠️ Could not send stop notice to user {target_uid}: {exc}")
 
@@ -2925,7 +2931,7 @@ async def handle_message(update, context):
         )
         return
 
-    # Active License: require the user to enter the exact license key.
+    # Active License: require the exact saved key generated after verified payment.
     if context.user_data.get("ai_license_pending"):
         if not ai_mode_access_granted(user.id):
             context.user_data["ai_license_pending"] = False
@@ -2933,59 +2939,54 @@ async def handle_message(update, context):
             return
         license_state = get_ai_state(user.id)
         saved_license = license_state.get("license_key")
-        stopped_for_expired_license = (
-            user_bot_blocked(user.id)
-            and "expired" in str(license_state.get("bot_block_reason", "")).lower()
-            and "license" in str(license_state.get("bot_block_reason", "")).lower()
-        )
-        target_session_paused = bool(
-            license_state.get("target_reached")
-            or license_state.get("license_renewal_required")
-        )
         valid_saved_paid_license = (
             text == saved_license
             and bool(license_state.get("subscription_paid"))
         )
-        if stopped_for_expired_license or target_session_paused:
-            if not valid_saved_paid_license:
-                await update.message.reply_text(
-                    "❌ Invalid or unpaid license key. Purchase a new 2.5 SOL license first, then enter the newly generated key."
-                )
-                return
-            # Unblock automatically and resume the exact saved AI session.
+        if text != AI_LICENSE_KEY and not valid_saved_paid_license:
+            await update.message.reply_text(
+                "❌ Invalid or unpaid license key. Pay 3 SOL, submit the transaction hash, and enter the newly generated license key."
+            )
+            return
+
+        license_state["ai_access_granted"] = True
+        context.user_data["ai_license_pending"] = False
+
+        # A paid renewal restores a paused/blocked account. Preserve its exact
+        # trading state: balance, target, positions, and position settings.
+        has_saved_target = float(license_state.get("target_usd", 0) or 0) > 0
+        was_blocked_or_paused = bool(
+            license_state.get("bot_blocked")
+            or license_state.get("target_reached")
+            or license_state.get("license_renewal_required")
+        )
+        if valid_saved_paid_license and (was_blocked_or_paused or has_saved_target):
             license_state["bot_blocked"] = False
             license_state.pop("bot_block_reason", None)
             license_state.pop("license_renewal_required", None)
             license_state.pop("target_reached", None)
-            license_state["active"] = True
-            license_state["ai_access_granted"] = True
-            save_ai_state_for_user(user.id, license_state)
-            context.user_data["ai_license_pending"] = False
-            waiting_for_ai_target[user.id] = False
-            await update.message.reply_text(
-                "✅ *New license verified!*\n\n"
-                "🔓 Your account has been automatically unblocked.\n"
-                "🤖 AI Mode is active again and will continue from where it stopped.\n\n"
-                f"💰 *Balance:* {float(license_state.get('ai_balance_sol', 0) or 0):.4f} SOL\n"
-                f"🎯 *Saved target:* ${float(license_state.get('target_usd', 0) or 0):,.2f}\n"
-                f"📦 *Open positions:* {len(license_state.get('demo_positions', []) or [])}",
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💰 Balance", callback_data="ai_demo_balance")],
-                    [InlineKeyboardButton("🏠 Home", callback_data="home")]
-                ])
-            )
-            return
-        elif text != AI_LICENSE_KEY and text != saved_license:
-            await update.message.reply_text(
-                "❌ Invalid license key. Please enter the correct key."
-            )
-            return
+            if has_saved_target:
+                license_state["active"] = True
+                save_ai_state_for_user(user.id, license_state)
+                waiting_for_ai_target[user.id] = False
+                await update.message.reply_text(
+                    "✅ *3 SOL license payment verified! Your license is active.*\n\n"
+                    "🔓 Your account has been automatically unblocked.\n"
+                    "🤖 AI Mode is active and your existing trading session has resumed.\n\n"
+                    f"💰 *Balance:* {float(license_state.get('ai_balance_sol', 0) or 0):.4f} SOL\n"
+                    f"🎯 *Saved target:* ${float(license_state.get('target_usd', 0) or 0):,.2f}\n"
+                    f"📦 *Open positions:* {len(license_state.get('demo_positions', []) or [])}",
+                    parse_mode="Markdown",
+                    reply_markup=InlineKeyboardMarkup([
+                        [InlineKeyboardButton("💰 Balance", callback_data="ai_demo_balance")],
+                        [InlineKeyboardButton("🏠 Home", callback_data="home")]
+                    ])
+                )
+                return
+            # No target exists yet: clear the admin block, then continue normal setup.
+            license_state["active"] = False
 
-        # Keep AI Mode access granted after a valid license is verified.
-        license_state["ai_access_granted"] = True
         save_ai_state_for_user(user.id, license_state)
-        context.user_data["ai_license_pending"] = False
         waiting_for_ai_target[user.id] = True
         await update.message.reply_text(
             "✅ *License verified.*\n\n"
