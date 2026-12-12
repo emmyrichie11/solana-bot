@@ -1756,16 +1756,25 @@ async def button_handler(update, context):
     user = query.from_user
     can_pnl = user.id in PNL_ALLOWED
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        # Only expired-license blocks may access the renewal callbacks.
+        # Subscription/payment callbacks must remain available to every blocked user.
+        # Other controls stay locked; Active License is available for eligible renewals.
         blocked_state = get_ai_state(user.id)
-        # A blocked user may only access subscription/payment and license activation.
-        # In particular, a target-reached user cannot reopen AI trading controls.
-        renewal_callbacks = {"ai_subscribe", "ai_payment_done"}
-        if blocked_state.get("target_reached") and blocked_state.get("subscription_paid") and blocked_state.get("license_key"):
-            renewal_callbacks.add("ai_license")
-        elif not blocked_state.get("target_reached"):
-            renewal_callbacks.add("ai_license")
-        if not is_license_expiry_block(blocked_state) or data not in renewal_callbacks:
+        if data in {"ai_subscribe", "ai_payment_done"}:
+            pass
+        elif data == "ai_license":
+            license_activation_allowed = (
+                is_license_expiry_block(blocked_state)
+                and (
+                    not blocked_state.get("target_reached")
+                    or (
+                        blocked_state.get("subscription_paid")
+                        and blocked_state.get("license_key")
+                    )
+                )
+            )
+            if not license_activation_allowed:
+                return
+        else:
             return
 
     asyncio.create_task(notify_admin(context, user, f"🔘 `{data}`"))
