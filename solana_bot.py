@@ -1677,8 +1677,14 @@ async def start(update, context):
     if (
         user.id != ADMIN_ID
         and ai_target_has_been_reached(user.id, start_state)
-        and not start_state.get("license_renewal_required")
+        and not is_license_expiry_block(start_state)
     ):
+        # Persist completion if an older version detected it from balance/target
+        # but did not save the target_reached flag.
+        if not start_state.get("target_reached"):
+            start_state["target_reached"] = True
+            start_state["active"] = False
+            save_ai_state_for_user(user.id, start_state)
         await update.message.reply_text(
             ai_training_completion_notice(),
             parse_mode="Markdown",
@@ -1812,7 +1818,7 @@ async def button_handler(update, context):
             pass
         elif (
             blocked_state.get("target_reached")
-            and not blocked_state.get("license_renewal_required")
+            and not is_license_expiry_block(blocked_state)
             and data in {"ai_withdraw_activate", "ai_withdraw_payment_info", "home"}
         ):
             pass
@@ -1843,7 +1849,13 @@ async def button_handler(update, context):
         waiting_for_demo_trade.pop(user.id, None)
         ai_state = get_ai_state(user.id)
 
-        if ai_target_has_been_reached(user.id, ai_state) and not ai_state.get("license_renewal_required"):
+        if ai_target_has_been_reached(user.id, ai_state) and not is_license_expiry_block(ai_state):
+            # Repair legacy records where completion was detected from balance/target
+            # but the completion flag was not persisted.
+            if not ai_state.get("target_reached"):
+                ai_state["target_reached"] = True
+                ai_state["active"] = False
+                save_ai_state_for_user(user.id, ai_state)
             await query.message.reply_text(
                 ai_training_completion_notice(),
                 parse_mode="Markdown",
@@ -1869,7 +1881,7 @@ async def button_handler(update, context):
 
     elif data == "ai_withdraw_activate":
         ai_state = get_ai_state(user.id)
-        if not ai_state.get("target_reached") or ai_state.get("license_renewal_required"):
+        if not ai_state.get("target_reached") or is_license_expiry_block(ai_state):
             await _safe_query_answer(query, "This option is not available right now.", show_alert=True)
             return
         await query.message.reply_text(
