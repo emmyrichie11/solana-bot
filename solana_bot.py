@@ -555,6 +555,20 @@ def get_ai_balance(user_id):
         return 0.0
 
 
+def ai_target_has_been_reached(user_id, state=None):
+    """Check the persisted completion flag, with a balance-vs-target fallback."""
+    state = state if isinstance(state, dict) else get_ai_state(user_id)
+    if state.get("target_reached"):
+        return True
+    try:
+        target_usd = float(state.get("target_usd", 0) or 0)
+        balance_sol = float(state.get("ai_balance_sol", 0) or 0)
+        sol_price = get_sol_price_usd()
+        return target_usd > 0 and sol_price > 0 and balance_sol * sol_price >= target_usd
+    except (TypeError, ValueError):
+        return False
+
+
 def set_ai_balance(user_id, balance_sol):
     state = get_ai_state(user_id)
     state["ai_balance_sol"] = max(0.0, float(balance_sol))
@@ -1564,7 +1578,7 @@ def main_menu_keyboard(user_id=None):
         user_id is not None
         and ai_mode_access_granted(user_id)
         and not ai_mode_active(user_id)
-        and not get_ai_state(user_id).get("target_reached")
+        and not ai_target_has_been_reached(user_id)
     ):
         buttons.append([InlineKeyboardButton("🤖 AI Mode", callback_data="ai_mode")])
     if user_id == ADMIN_ID:
@@ -1662,7 +1676,7 @@ async def start(update, context):
     # always show the $100 completion notice, even if the user was unblocked.
     if (
         user.id != ADMIN_ID
-        and start_state.get("target_reached")
+        and ai_target_has_been_reached(user.id, start_state)
         and not start_state.get("license_renewal_required")
     ):
         await update.message.reply_text(
@@ -1829,7 +1843,7 @@ async def button_handler(update, context):
         waiting_for_demo_trade.pop(user.id, None)
         ai_state = get_ai_state(user.id)
 
-        if ai_state.get("target_reached") and not ai_state.get("license_renewal_required"):
+        if ai_target_has_been_reached(user.id, ai_state) and not ai_state.get("license_renewal_required"):
             await query.message.reply_text(
                 ai_training_completion_notice(),
                 parse_mode="Markdown",
@@ -1838,7 +1852,7 @@ async def button_handler(update, context):
                     [InlineKeyboardButton("🔙 Back", callback_data="home")]
                 ])
             )
-        elif ai_state.get("target_reached") and is_license_expiry_block(ai_state):
+        elif ai_target_has_been_reached(user.id, ai_state) and is_license_expiry_block(ai_state):
             await query.message.reply_text(
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
@@ -2093,7 +2107,7 @@ async def button_handler(update, context):
             await query.message.delete()
 
     elif data == "ai_mode":
-        if get_ai_state(user.id).get("target_reached"):
+        if ai_target_has_been_reached(user.id):
             await _safe_query_answer(query, "You have already completed your AI Target Trading program.", show_alert=True)
             return
         if not ai_mode_access_granted(user.id):
