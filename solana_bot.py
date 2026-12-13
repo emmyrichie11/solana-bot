@@ -1653,7 +1653,24 @@ async def start(update, context):
     user = update.message.from_user
     if user.id != ADMIN_ID and user_bot_blocked(user.id):
         blocked_state = get_ai_state(user.id)
-        if is_license_expiry_block(blocked_state) and blocked_state.get("ai_access_granted"):
+
+        # Reaching the AI target should show the $100 completion notice unless
+        # an administrator explicitly stopped the user for an expired license.
+        # The admin stop flow sets license_renewal_required=True for that case.
+        if (
+            blocked_state.get("target_reached")
+            and not blocked_state.get("license_renewal_required")
+            and blocked_state.get("ai_access_granted")
+        ):
+            await update.message.reply_text(
+                ai_training_completion_notice(),
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
+                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
+                ])
+            )
+        elif is_license_expiry_block(blocked_state) and blocked_state.get("ai_access_granted"):
             notice = ai_target_completion_notice() if blocked_state.get("target_reached") else ai_license_expired_notice()
             renewal_keyboard = (
                 InlineKeyboardMarkup([[InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]])
@@ -1668,7 +1685,8 @@ async def start(update, context):
                 parse_mode="Markdown",
                 reply_markup=renewal_keyboard
             )
-        # Non-license blocks stay silent; only expired-license blocks show renewal notices.
+        # Non-license blocks stay silent; only the appropriate target or
+        # expired-license notice is shown.
         return
     waiting_for_wallet[user.id] = False
     waiting_for_pnl[user.id] = None
@@ -2083,9 +2101,9 @@ async def button_handler(update, context):
         # Leave hash-entry mode and return to the original 3 SOL payment instructions.
         waiting_for_payment_hash.discard(user.id)
         await query.message.edit_text(
-            "💳 *1 Year AI Mode Access — 3 SOL*\\n\\n"
-            "Send *3 SOL* to this address to get your new active license key:\\n"
-            "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\\n\\n"
+            "💳 *1 Year AI Mode Access — 3 SOL*\n\n"
+            "Send *3 SOL* to this address to get your new active license key:\n"
+            "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\n\n"
             "After sending the payment, tap *Done* and submit the transaction hash.",
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
