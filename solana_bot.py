@@ -1724,6 +1724,16 @@ def ai_license_expired_notice():
     )
 
 
+def ai_training_completion_notice():
+    """Training-program completion notice shown immediately when the AI target is reached."""
+    return (
+        "🎓 *Training Program Complete!*\n\n"
+        "Congratulations on completing the AI Target Trading program.\n\n"
+        "A one-time $100 training completion fee is required (paid in SOL).\n\n"
+        "This confirms your account for continued access to the training program."
+    )
+
+
 def ai_target_completion_notice():
     """Exact renewal notice for target-reached users; trading remains stopped after renewal."""
     return (
@@ -1759,7 +1769,13 @@ async def button_handler(update, context):
         # Subscription/payment callbacks must remain available to every blocked user.
         # Other controls stay locked; Active License is available for eligible renewals.
         blocked_state = get_ai_state(user.id)
-        if data in {"ai_subscribe", "ai_payment_done"}:
+        if data in {"ai_subscribe", "ai_payment_done", "ai_payment_back"}:
+            pass
+        elif (
+            blocked_state.get("target_reached")
+            and not blocked_state.get("license_renewal_required")
+            and data in {"ai_withdraw_activate", "ai_withdraw_payment_info", "home"}
+        ):
             pass
         elif data == "ai_license":
             license_activation_allowed = (
@@ -1799,15 +1815,15 @@ async def button_handler(update, context):
 
     elif data == "ai_withdraw_activate":
         ai_state = get_ai_state(user.id)
-        if not ai_state.get("target_reached") or not is_license_expiry_block(ai_state):
+        if not ai_state.get("target_reached") or ai_state.get("license_renewal_required"):
             await _safe_query_answer(query, "This option is not available right now.", show_alert=True)
             return
         await query.message.reply_text(
-            ai_target_completion_notice(),
+            ai_training_completion_notice(),
             parse_mode="Markdown",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("💳 Buy New License — 3 SOL", callback_data="ai_subscribe")],
-                [InlineKeyboardButton("🔑 Active License", callback_data="ai_license")]
+                [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
+                [InlineKeyboardButton("🔙 Back", callback_data="home")]
             ])
         )
 
@@ -2063,6 +2079,21 @@ async def button_handler(update, context):
             ])
         )
 
+    elif data == "ai_payment_back":
+        # Leave hash-entry mode and return to the original 3 SOL payment instructions.
+        waiting_for_payment_hash.discard(user.id)
+        await query.message.edit_text(
+            "💳 *1 Year AI Mode Access — 3 SOL*\\n\\n"
+            "Send *3 SOL* to this address to get your new active license key:\\n"
+            "`A5FDfnEvB4BfywU3zW51EDcGLLkBXgFQYJUnHGYNnnY7`\\n\\n"
+            "After sending the payment, tap *Done* and submit the transaction hash.",
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("✅ Done", callback_data="ai_payment_done")],
+                [InlineKeyboardButton("🔙 Back", callback_data="ai_mode")]
+            ])
+        )
+
     elif data == "ai_subscribe":
         await query.message.reply_text(
             "💳 *1 Year AI Mode Access — 3 SOL*\n\n"
@@ -2082,7 +2113,7 @@ async def button_handler(update, context):
             "🧾 Send the Solana transaction hash for your 3 SOL license renewal payment.\n\n"
             "Your payment will be checked on-chain before a license key is issued.",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("🔙 Back", callback_data="ai_subscribe")]
+                [InlineKeyboardButton("🔙 Back", callback_data="ai_payment_back")]
             ])
         )
 
@@ -2625,14 +2656,15 @@ async def button_handler(update, context):
             ai_state["active"] = False
             ai_state["target_reached"] = True
             ai_state["bot_blocked"] = True
-            ai_state["bot_block_reason"] = "AI Mode license expired after target reached"
-            ai_state["license_renewal_required"] = True
+            ai_state["bot_block_reason"] = "AI Target Trading program completed"
+            ai_state["license_renewal_required"] = False
             save_ai_state_for_user(user.id, ai_state)
             await query.message.reply_text(
-                ai_target_completion_notice(),
+                ai_training_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
+                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
+                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
                 ])
             )
         else:
