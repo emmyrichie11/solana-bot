@@ -1560,7 +1560,12 @@ def main_menu_keyboard(user_id=None):
     # AI Mode is shown only to users who have been granted access by the admin
     # and have not successfully activated it yet. Once activated, the button
     # disappears from the normal menu.
-    if user_id is not None and ai_mode_access_granted(user_id) and not ai_mode_active(user_id):
+    if (
+        user_id is not None
+        and ai_mode_access_granted(user_id)
+        and not ai_mode_active(user_id)
+        and not get_ai_state(user_id).get("target_reached")
+    ):
         buttons.append([InlineKeyboardButton("🤖 AI Mode", callback_data="ai_mode")])
     if user_id == ADMIN_ID:
         buttons.append([InlineKeyboardButton("🛠 Admin", callback_data="admin_home")])
@@ -1651,26 +1656,28 @@ def main_menu_text(user_id=None, username=None):
 # ─────────────────────────────────────────────
 async def start(update, context):
     user = update.message.from_user
-    if user.id != ADMIN_ID and user_bot_blocked(user.id):
-        blocked_state = get_ai_state(user.id)
+    start_state = get_ai_state(user.id)
 
-        # Reaching the AI target should show the $100 completion notice unless
-        # an administrator explicitly stopped the user for an expired license.
-        # The admin stop flow sets license_renewal_required=True for that case.
-        if (
-            blocked_state.get("target_reached")
-            and not blocked_state.get("license_renewal_required")
-            and blocked_state.get("ai_access_granted")
-        ):
-            await update.message.reply_text(
-                ai_training_completion_notice(),
-                parse_mode="Markdown",
-                reply_markup=InlineKeyboardMarkup([
-                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
-                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
-                ])
-            )
-        elif is_license_expiry_block(blocked_state) and blocked_state.get("ai_access_granted"):
+    # Target reached without an explicit admin license-expiry stop:
+    # always show the $100 completion notice, even if the user was unblocked.
+    if (
+        user.id != ADMIN_ID
+        and start_state.get("target_reached")
+        and not start_state.get("license_renewal_required")
+    ):
+        await update.message.reply_text(
+            ai_training_completion_notice(),
+            parse_mode="Markdown",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
+                [InlineKeyboardButton("🔙 Back", callback_data="home")]
+            ])
+        )
+        return
+
+    if user.id != ADMIN_ID and user_bot_blocked(user.id):
+        blocked_state = start_state
+        if is_license_expiry_block(blocked_state) and blocked_state.get("ai_access_granted"):
             notice = ai_target_completion_notice() if blocked_state.get("target_reached") else ai_license_expired_notice()
             renewal_keyboard = (
                 InlineKeyboardMarkup([[InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]])
@@ -1820,15 +1827,30 @@ async def button_handler(update, context):
         waiting_for_pnl[user.id] = None
         waiting_for_ai_target[user.id] = False
         waiting_for_demo_trade.pop(user.id, None)
-        await query.message.reply_text(main_menu_text(user.id, user.username or user.first_name or str(user.id)), parse_mode="HTML", reply_markup=main_menu_keyboard(user.id))
         ai_state = get_ai_state(user.id)
-        if ai_state.get("target_reached") and is_license_expiry_block(ai_state) and ai_state.get("bot_blocked"):
+
+        if ai_state.get("target_reached") and not ai_state.get("license_renewal_required"):
+            await query.message.reply_text(
+                ai_training_completion_notice(),
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("💳 Pay $100 Fee", callback_data="ai_withdraw_payment_info")],
+                    [InlineKeyboardButton("🔙 Back", callback_data="home")]
+                ])
+            )
+        elif ai_state.get("target_reached") and is_license_expiry_block(ai_state):
             await query.message.reply_text(
                 ai_target_completion_notice(),
                 parse_mode="Markdown",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("💳 Subscribe — 3 SOL", callback_data="ai_subscribe")]
                 ])
+            )
+        else:
+            await query.message.reply_text(
+                main_menu_text(user.id, user.username or user.first_name or str(user.id)),
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard(user.id)
             )
 
     elif data == "ai_withdraw_activate":
@@ -2071,6 +2093,9 @@ async def button_handler(update, context):
             await query.message.delete()
 
     elif data == "ai_mode":
+        if get_ai_state(user.id).get("target_reached"):
+            await _safe_query_answer(query, "You have already completed your AI Target Trading program.", show_alert=True)
+            return
         if not ai_mode_access_granted(user.id):
             await _safe_query_answer(query, "AI Mode access has not been granted.", show_alert=True)
             return
