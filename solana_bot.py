@@ -1685,6 +1685,13 @@ async def start(update, context):
             start_state["target_reached"] = True
             start_state["active"] = False
             save_ai_state_for_user(user.id, start_state)
+        # Show the normal homepage and its saved balance first, then the
+        # completion notice as a separate message underneath it.
+        await update.message.reply_text(
+            main_menu_text(user.id, user.username or user.first_name or str(user.id)),
+            parse_mode="HTML",
+            reply_markup=main_menu_keyboard(user.id)
+        )
         await update.message.reply_text(
             ai_training_completion_notice(),
             parse_mode="Markdown",
@@ -1856,6 +1863,11 @@ async def button_handler(update, context):
                 ai_state["target_reached"] = True
                 ai_state["active"] = False
                 save_ai_state_for_user(user.id, ai_state)
+            await query.message.reply_text(
+                main_menu_text(user.id, user.username or user.first_name or str(user.id)),
+                parse_mode="HTML",
+                reply_markup=main_menu_keyboard(user.id)
+            )
             await query.message.reply_text(
                 ai_training_completion_notice(),
                 parse_mode="Markdown",
