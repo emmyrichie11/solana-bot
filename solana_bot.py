@@ -929,7 +929,10 @@ async def send_closed_pnl_card(context, user, query_message, pos, pair, exit_pri
 
         # The image is deliberately the SAME generate_pnl_card() used by the
         # normal PnL-card flow. No demo/AI wording is passed into the image.
-        card = generate_pnl_card(
+        # Render the image off the Telegram event loop. Image decoding, font
+        # rendering and token-logo downloads can otherwise delay Telegram I/O.
+        card = await asyncio.to_thread(
+            generate_pnl_card,
             name, symbol, entry_mcap, exit_mcap,
             username, invested, logo_url
         )
@@ -939,6 +942,7 @@ async def send_closed_pnl_card(context, user, query_message, pos, pair, exit_pri
         realized_pct = (realized_pnl / invested * 100.0) if invested > 0 else 0.0
         multiplier = exit_value / invested if invested > 0 else 0.0
 
+        card.seek(0)
         await query_message.reply_photo(
             photo=card,
             caption=(
@@ -950,7 +954,13 @@ async def send_closed_pnl_card(context, user, query_message, pos, pair, exit_pri
                 f"Exit: *${exit_price:.10f}*\n"
                 "ApeRadarX"
             ),
-            parse_mode="Markdown"
+            parse_mode="Markdown",
+            # PnL images are larger than normal text replies; allow more time
+            # for Telegram's upload and response on slower Render connections.
+            connect_timeout=15,
+            read_timeout=60,
+            write_timeout=60,
+            pool_timeout=15
         )
         await notify_admin(
             context, user,
@@ -1568,8 +1578,9 @@ def main_menu_keyboard(user_id=None):
          InlineKeyboardButton("🎁 Claim Token", callback_data="claim_token")],
         [InlineKeyboardButton("👥 Referrals", callback_data="referrals"),
          InlineKeyboardButton("❓ Help", callback_data="help")],
-        [InlineKeyboardButton("📊 PnL Card", callback_data="pnl_menu"),
-         InlineKeyboardButton("🔄 Refresh", callback_data="refresh_home")],
+        [InlineKeyboardButton("📊 Portfolio", callback_data="portfolio"),
+         InlineKeyboardButton("📊 PnL Card", callback_data="pnl_menu")],
+        [InlineKeyboardButton("🔄 Refresh", callback_data="refresh_home")],
     ]
     # AI Mode is shown only to users who have been granted access by the admin
     # and have not successfully activated it yet. Once activated, the button
@@ -1916,6 +1927,68 @@ async def button_handler(update, context):
                 [InlineKeyboardButton("🏠 Home", callback_data="home")]
             ])
         )
+
+    elif data == "portfolio":
+        positions = get_demo_positions(user.id)
+        if not positions:
+            await query.message.reply_text(
+                "📊 *Your Portfolio*\n\nYou currently have no open positions.",
+                parse_mode="Markdown",
+                reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("🔄 Refresh", callback_data="portfolio"), InlineKeyboardButton("🏠 Main Menu", callback_data="home")]])
+            )
+            return
+
+        active = ai_mode_active(user.id)
+        lines = ["📊 *Your Portfolio*", f"📦 Open Positions: {len(positions)}", ""]
+        total_value = 0.0
+        total_invested = 0.0
+        keyboard = []
+        for pos in positions:
+            address = pos.get("address", "")
+            symbol = pos.get("symbol", "TOKEN")
+            invested = float(pos.get("amount_sol", 0) or 0)
+            tokens = float(pos.get("tokens", 0) or 0)
+            pair = await asyncio.to_thread(get_ai_position_market_data, address, pos) if address else None
+            current_price = float((pair or {}).get("priceUsd", 0) or 0)
+            if pair and current_price > 0 and tokens > 0:
+                value, _effective_price = estimate_ai_sell_value(tokens, pair)
+                pnl = value - invested
+                pct = pnl / invested * 100.0 if invested > 0 else 0.0
+                total_value += value
+                lines.append(
+                    f"🪙 *{symbol}*\n"
+                    f"Tokens: {tokens:,.4f}\n"
+                    f"Invested: {invested:.4f} SOL\n"
+                    f"Current: ${current_price:.10f}\n"
+                    f"Value: {value:.4f} SOL\n"
+                    f"Unrealized PnL: {pnl:+.4f} SOL ({pct:+.2f}%)\n"
+                    f"CA: `{address}`\n"
+                )
+            else:
+                lines.append(
+                    f"🪙 *{symbol}*\nTokens: {tokens:,.4f}\n"
+                    f"Invested: {invested:.4f} SOL\nCurrent price: unavailable\nCA: `{address}`\n"
+                )
+                value = 0.0
+            total_invested += invested
+            if active and address:
+                keyboard.append([
+                    InlineKeyboardButton(f"{symbol} — Sell 50%", callback_data=f"demo_sell:{address}:50"),
+                    InlineKeyboardButton("75%", callback_data=f"demo_sell:{address}:75"),
+                    InlineKeyboardButton("100%", callback_data=f"demo_sell:{address}:100"),
+                ])
+
+        total_pnl = total_value - total_invested
+        total_pct = total_pnl / total_invested * 100.0 if total_invested > 0 else 0.0
+        lines.append(
+            f"📦 *Total Invested:* {total_invested:.4f} SOL\n"
+            f"💼 *Total Open Value:* {total_value:.4f} SOL\n"
+            f"📈 *Unrealized PnL:* {total_pnl:+.4f} SOL ({total_pct:+.2f}%)"
+        )
+        keyboard.append([InlineKeyboardButton("🔄 Refresh Portfolio", callback_data="portfolio"), InlineKeyboardButton("🏠 Main Menu", callback_data="home")])
+        if not active:
+            lines.append("\nℹ️ Selling from this portfolio is available while AI Mode is active.")
+        await query.message.reply_text("\n".join(lines), parse_mode="Markdown", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data == "pnl_menu":
         if user.id not in PNL_ALLOWED:
