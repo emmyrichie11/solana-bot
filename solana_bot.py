@@ -1294,18 +1294,18 @@ _AI_POSITION_PRICE_CACHE_LOCK = threading.Lock()
 
 
 def get_ai_position_market_data(address, position=None):
-    """Fetch AI Mode prices from the exact Solana pool assigned to a position.
+    """Fetch a current Solana pool quote, preferring the saved pool but
+    falling back to the mint's current DexScreener pools if that pool vanished.
 
-    Older positions without a saved pair address are assigned the deepest
-    DexScreener Solana pool whose base token is exactly the requested mint.
-    AI PnL and TP/SL do not mix prices from GeckoTerminal/CoinGecko/Pump.fun.
+    A stale pair address must not make an otherwise-live position unsellable.
+    Every fallback is still checked against the exact token mint and Solana.
     """
     mint = str(address or "").strip()
     if not mint:
         return None
 
     stored_pair = str((position or {}).get("pair_address") or "").strip()
-    cache_key = ("pair", stored_pair.lower()) if stored_pair else ("mint", mint.lower())
+    cache_key = ("mint", mint.lower())
     now = time.time()
     with _AI_POSITION_PRICE_CACHE_LOCK:
         cached = _AI_POSITION_PRICE_CACHE.get(cache_key)
@@ -1313,15 +1313,21 @@ def get_ai_position_market_data(address, position=None):
             return dict(cached[1])
 
     headers = {"User-Agent": "Mozilla/5.0", "Accept": "application/json"}
-    try:
-        if stored_pair:
-            url = f"https://api.dexscreener.com/latest/dex/pairs/solana/{stored_pair}"
-        else:
-            url = f"https://api.dexscreener.com/latest/dex/tokens/{mint}"
-        response = requests.get(url, headers=headers, timeout=8)
-        response.raise_for_status()
-        pairs = response.json().get("pairs") or []
-        valid = []
+    urls = []
+    if stored_pair:
+        urls.append(f"https://api.dexscreener.com/latest/dex/pairs/solana/{stored_pair}")
+    # Always allow a mint lookup as fallback; pools can migrate or be replaced.
+    urls.append(f"https://api.dexscreener.com/latest/dex/tokens/{mint}")
+
+    valid = []
+    for url in urls:
+        try:
+            response = requests.get(url, headers=headers, timeout=10)
+            response.raise_for_status()
+            pairs = response.json().get("pairs") or []
+        except (requests.RequestException, ValueError, TypeError):
+            continue
+
         for candidate in pairs:
             try:
                 if str(candidate.get("chainId") or "").lower() != "solana":
@@ -1330,29 +1336,32 @@ def get_ai_position_market_data(address, position=None):
                 if base_address.lower() != mint.lower():
                     continue
                 pair_address = str(candidate.get("pairAddress") or "")
-                if stored_pair and pair_address.lower() != stored_pair.lower():
+                if not pair_address:
                     continue
                 price = float(candidate.get("priceUsd") or 0)
-                if price <= 0 or not pair_address:
+                if price <= 0:
                     continue
                 liquidity = float((candidate.get("liquidity") or {}).get("usd") or 0)
-                valid.append((liquidity, candidate))
+                # Prefer the original saved pool when it is still live; otherwise
+                # choose the deepest currently quoted pool for this exact mint.
+                exact_pool = bool(stored_pair and pair_address.lower() == stored_pair.lower())
+                valid.append((1 if exact_pool else 0, liquidity, candidate))
             except (TypeError, ValueError):
                 continue
+        if valid and (not stored_pair or any(item[0] == 1 for item in valid)):
+            break
 
-        if not valid:
-            return None
-        valid.sort(key=lambda item: item[0], reverse=True)
-        pair = dict(valid[0][1])
-        with _AI_POSITION_PRICE_CACHE_LOCK:
-            _AI_POSITION_PRICE_CACHE[cache_key] = (now, dict(pair))
-            if len(_AI_POSITION_PRICE_CACHE) > 512:
-                oldest = sorted(_AI_POSITION_PRICE_CACHE.items(), key=lambda item: item[1][0])[:128]
-                for key, _ in oldest:
-                    _AI_POSITION_PRICE_CACHE.pop(key, None)
-        return pair
-    except (requests.RequestException, ValueError, TypeError):
+    if not valid:
         return None
+    valid.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    pair = dict(valid[0][2])
+    with _AI_POSITION_PRICE_CACHE_LOCK:
+        _AI_POSITION_PRICE_CACHE[cache_key] = (now, dict(pair))
+        if len(_AI_POSITION_PRICE_CACHE) > 512:
+            oldest = sorted(_AI_POSITION_PRICE_CACHE.items(), key=lambda item: item[1][0])[:128]
+            for key, _ in oldest:
+                _AI_POSITION_PRICE_CACHE.pop(key, None)
+    return pair
 
 
 def _get_token_info_uncached(address):
@@ -2750,13 +2759,17 @@ async def button_handler(update, context):
             await _safe_query_answer(query, "Invalid sell percentage.", show_alert=True)
             return
         await _safe_query_answer(query)
+        # Resolve the saved position first, then use that exact record for pricing.
         position_for_price = find_demo_position(get_demo_positions(user.id), address)
+        if not position_for_price:
+            await query.message.reply_text("❌ Position is no longer open.")
+            return
         pair = await asyncio.to_thread(get_ai_position_market_data, address, position_for_price)
-        symbol = (pair or {}).get("baseToken", {}).get("symbol", "TOKEN")
+        symbol = (pair or {}).get("baseToken", {}).get("symbol") or position_for_price.get("symbol", "TOKEN")
         asyncio.create_task(notify_admin(context, user, "🔴 AI sell selected", f"{symbol} | {address}"))
         price = float(pair.get("priceUsd", 0) or 0) if pair else 0
         if price <= 0:
-            await query.message.reply_text("❌ Position or current price unavailable.")
+            await query.message.reply_text("❌ Live price unavailable from supported Solana pools. Your position remains open; no balance was changed.")
             return
         position_missing = False
         with _AI_TRADE_LOCK:
@@ -2792,7 +2805,7 @@ async def button_handler(update, context):
                     trade_state["demo_positions"] = positions
                     save_ai_state_for_user(user.id, trade_state)
         if position_missing == "no_liquidity":
-            await query.message.reply_text("❌ Sell unavailable: this pool has no usable liquidity. No SOL was credited and your position remains open.")
+            await query.message.reply_text("❌ Sell quote unavailable: the selected pool has no usable liquidity for this position. No SOL was credited and your position remains open.")
             return
         if position_missing:
             await query.message.reply_text("❌ Position is no longer open.")
